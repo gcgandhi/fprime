@@ -1,0 +1,229 @@
+# Svc::Emg Component
+
+## 1. Introduction
+
+`Svc::Emg` (Event Monitor Generator) is an onboard integration-test harness. It loads test suites on the flight
+processor and runs them. Tests verify events and telemetry, send commands, and declare expected resets. State needed
+to resume a run after a reset is kept in memory from an `Fw::MemAllocator`.
+
+Test suites are not linked into the deployment. Each suite is a separately built shared object that EMG loads at run
+time, looks up a registration function in, runs, and unloads. The registration function is `<suite>_emg_register`,
+declared `extern "C"` so that its name is not mangled and every loader can find it by the same string. Loading goes
+through the `EmgSuiteLoader` interface. This version provides a POSIX `dlopen` implementation, which serves Linux and
+also builds on macOS, where the file extension is `.dylib`. A relocatable `.o` cannot be loaded that way, so suites
+must be linked as shared objects. A VxWorks loader, which loads `.o` files, is described in section 5.
+
+Behavior that affects users:
+
+- Events arrive as `Fw::LogPacket`s through a `Svc.ComSplitter` tap on the EventManager `PktSend` stream, so severity
+  is not available. Events filtered by EventManager are not visible to EMG.
+- Telemetry is read with `Fw.TlmGet`, which returns the current value of a channel. An optional tap on `tlmTapIn`
+  also records every value sent, so a test can check that a value was ever seen.
+- The component never delays. Only test code blocks, and only EMG's own thread.
+- A suite runs in the same process and with the same privileges as EMG. The suite directory must be protected as
+  flight software is.
+
+## 2. Requirements
+
+| Requirement | Description | Verification | Tests |
+|---|---|---|---|
+| REQ-EMG-001 | `Svc::Emg` shall obtain the memory for its persistent state once, in `configure()`, from an `Fw::MemAllocator`, and shall not allocate afterwards. | Unit Test, Inspection | PersistentState.ColdStartInitializes, PersistentState.CleanupReturnsMemory |
+| REQ-EMG-002 | `Svc::Emg` shall treat its persistent state as valid, and resume from it, only when the allocator reports the memory as recoverable and the stored magic number, version and CRC are correct. Otherwise it shall initialize the state and emit `PersistentStateInitialized`. | Unit Test | PersistentState.NotRecoverableInitializesEvenIfIntact, PersistentState.WarmResumeKeepsState, PersistentState.CorruptMagicInitializes, PersistentState.CorruptCrcInitializes, PersistentState.CorruptRangeInitializes |
+| REQ-EMG-003 | `Svc::Emg` shall assert that every stored index or count read from persistent state is within range before using it. | Unit Test | PersistentState.RangeChecksEachField, PersistentState.CorruptRangeInitializes |
+| REQ-EMG-004 | `Svc::Emg` shall accept event packets on `eventPktIn`, decode each as an `Fw::LogPacket`, and record its id, time tag and argument bytes in an event history of `EmgCfg::MAX_EVENTS` entries. An undecodable packet shall be dropped and reported with `EventPacketDropped`. | Unit Test | Events.HistoryRecordsAndCounts, Events.HistoryRejectsBadPackets, Events.EventPacketRecorded, Events.EventPacketDropped, Events.EventPacketNotAnEvent, Events.HistoryTruncatesLongArguments |
+| REQ-EMG-005 | When the event history is full, `Svc::Emg` shall discard all recorded events, emit `EventHistoryCleared`, and then record the new event. | Unit Test | Events.HistoryClearsWhenFull, Events.EventPacketCleared |
+| REQ-EMG-006 | `Svc::Emg` shall let a test verify that an event with a given id was recorded, optionally with expected argument values, waiting up to a test-supplied timeout. Verifying that an event was not recorded shall also be supported. | Unit Test | Events.HistoryMatchesArguments, Events.VerifyEventFound, Events.VerifyEventArguments, Events.VerifyEventTimesOut, Events.VerifyEventArrivesLate, Events.VerifyEventAbsent, Events.VerifyEventAbsentFails |
+| REQ-EMG-007 | `Svc::Emg` shall let a test count recorded events by id and clear the event history. It shall clear the history after each test. | Unit Test | Events.HistoryRecordsAndCounts, Events.HistoryClear, Events.VerifyEventAbsentFails, Run.RunClearsHistoryAroundTests |
+| REQ-EMG-008 | `Svc::Emg` shall save the id of each FATAL event announced on `fatalIn` into persistent state, keeping the latest `EmgCfg::MAX_FATALS_SAVED`, and shall then forward it on `fatalOut`. After a reset it shall report the saved ids with `SavedFatal`. | Unit Test | Events.FatalsSaved, Events.FatalsWrap, Events.FatalsReportedAfterReset, PassThrough.FatalForwarded, PassThrough.UnconnectedForwardsAreHarmless |
+| REQ-EMG-009 | `Svc::Emg` shall let a test get a telemetry channel's current value through `tlmGet`, and verify it equals an expected value, waiting up to a test-supplied timeout. Integer checks shall support an optional bit mask and floating-point checks a tolerance. | Unit Test | Telemetry.VerifyTlmExact, Telemetry.VerifyTlmMismatch, Telemetry.VerifyTlmArrivesLate, Telemetry.VerifyTlmMasked, Telemetry.VerifyTlmNear, Telemetry.VerifyTlmNearRejectsNan, Telemetry.GetTlmReads |
+| REQ-EMG-010 | `Svc::Emg` shall record a failed check, rather than a match, when a channel has never been written, when `tlmGet` is not connected, or when the value's serialized size is not the size of the type the test expects. | Unit Test | Telemetry.VerifyTlmWrongSize, Telemetry.VerifyTlmNoValue, Telemetry.VerifyTlmNotConnected, Telemetry.GetTlmFails |
+| REQ-EMG-011 | `Svc::Emg` shall record the last value seen per channel from `tlmTapIn`, forward each value on `tlmTapOut`, and let a test verify that a value was ever seen. | Unit Test | Telemetry.TlmSeenFindsEarlierValue, Telemetry.TlmSeenMissesUnsentValue, Telemetry.TlmTapRecordsAndForwards, Telemetry.TlmSamplesClear, Telemetry.TlmHistoryRecords, Telemetry.TlmHistoryWraps, Telemetry.TlmHistoryTruncates, PassThrough.TlmForwarded |
+| REQ-EMG-012 | `Svc::Emg` shall let a test send a command through `cmdOut`, tagged with a unique context, and match the response received on `cmdResponseIn` by that context. The check shall pass when the response is the one the test expects, and fail on a different response or on timeout. | Unit Test, Integration Test | Commanding.CmdSentAndAnswered, Commanding.CmdPacketMatchesDispatcherDecoding, Commanding.CmdWrongResponse, Commanding.CmdExpectedFailureResponse, Commanding.CmdTimesOut, Commanding.CmdAnswersLate, Commanding.CmdLateAnswerNotTakenForNext, Commanding.CmdNotConnected, Commanding.CmdTooLarge, Commanding.CmdContextsAreUnique, Commanding.Tracker* |
+| REQ-EMG-013 | `Svc::Emg` shall read the test control file, with lines of the form `<suite> all` or `<suite> <n>[-<m>][,...]` and `#` comment lines, up to `EmgCfg::MAX_CONTROL_LINES` lines and `EmgCfg::MAX_TESTS_PER_SUITE` tests per suite. A missing, unopenable, malformed or empty file shall be reported with `ControlFileFailed`, and shall end the run. | Unit Test | ControlLine.*, ControlFile.*, Start.StartControlFileMissing, Start.StartControlFileBadLine, Start.StartControlFileEmpty, Start.StartControlFileTooLong |
+| REQ-EMG-014 | `Svc::Emg` shall run the tests named by the control file, in order, one per runner step. For each suite it shall load the suite's object file from the configured directory through the platform loader, look up the suite's registration function by name, and call it to obtain the suite's tests. A suite whose file is missing, fails to load, or lacks the registration function shall be reported with `SuiteLoadFailed` and shall end the run. | Unit Test | Runner.RunnerWalksAllTests, Runner.RunnerListAndRanges, Runner.RunnerSuiteMissing, Runner.RunnerBadSuiteTable, Runner.RunnerMissingTest, Run.RunSuiteNotFound, Run.RunMissingTestReported, Loader.* |
+| REQ-EMG-015 | `Svc::Emg` shall report a test as passed if and only if no check failed during it, emitting `TestPassed` or `TestFailed` with the number of checks and errors, and shall keep per-run counts of tests run, passed, failed and total errors. | Unit Test | Run.RunCountsPassAndFail, Run.RunWholeSuite, Run.RunAgainResetsCounts |
+| REQ-EMG-016 | `Svc::Emg` shall wait `EmgCfg::WAIT_BETWEEN_TESTS_SEC` seconds between tests, counted in `schedIn` ticks, and shall not block its thread to do so. | Unit Test, Inspection | Run.RunWaitsBetweenTests |
+| REQ-EMG-017 | The `START` command shall begin a run from the persisted start point, and shall be ignored with `CommandIgnored` unless the runner is idle or finished. | Unit Test, Integration Test | Start.StartRefusedUnconfigured, Start.StartRefusedWhileRunning, Run.RunWholeSuite, Run.RunAgainAfterFinishing |
+| REQ-EMG-018 | The `STOP` command shall end the run after the current test finishes, and shall take effect while a test is running. It shall emit `StopRequested`. | Unit Test, Integration Test | Commands.StopAccepted, Run.RunStopBetweenTests, Run.RunStopDuringTest, Run.RunStopBeforeTick |
+| REQ-EMG-019 | The `SET_START_POINT` command shall set the suite line and test number the next run starts at, treating zero as 1, and emit `StartPointSet` with the values in effect. | Unit Test | Commands.SetStartPoint, Commands.SetStartPointZeroIsOne, Commands.SetStartPointAcceptedWhenFinished, Commands.SetStartPointRefusedWhileRunning, Run.RunFromStartPoint |
+| REQ-EMG-020 | The `SET_AUTO_START` command shall set whether `Svc::Emg` starts a run by itself when the control file exists, and `SET_VERBOSITY` shall store a verbosity level of 0 to 2, refusing a higher one. They shall emit `AutoStartSet` and `VerbositySet`. | Unit Test | Commands.SetAutoStart, Commands.SetAutoStartInvalid, Commands.SetVerbosity, Commands.SetVerbosityInvalid, Run.RunAutoStart* |
+| REQ-EMG-021 | `Svc::Emg` shall let a test declare that a reset is expected, shall persist the declaration, and shall on the next start detect a reset, emitting `ResumedAfterReset` with whether it was expected. An unexpected reset shall add an error to the run and emit `UnexpectedReset`. | Unit Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunNoResetWhenNothingWasRunning, Run.RunResetExpectedClearedAtRunEnd, Run.SetResetExpectedPersists |
+| REQ-EMG-022 | After a reset, `Svc::Emg` shall resume the run at the persisted next test, and shall retain the persisted per-category error counts. | Unit Test, Integration Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunPositionSavedBeforeTest, Runner.RunnerResumesFromPosition |
+| REQ-EMG-023 | `Svc::Emg` shall let a test request a reset through `resetRequest`, and shall emit `ResetNotConnected` if the port is not connected. | Unit Test | ResetRequest.* |
+| REQ-EMG-024 | `Svc::Emg` shall report its runner state, current suite and test, and run counts as telemetry, and report each failed check with `CheckFailed`, identifying the check category, the id checked and the source line. | Unit Test | Run.RunEmitsEventsAndTelemetry, Run.RunRunnerStateReported, Events.TelemetryWritten, Events.VerifyEventArguments |
+| REQ-EMG-025 | `Svc::Emg` shall perform every event, telemetry and command data-path operation in bounded time, using fixed-size storage whose sizes come from `EmgCfg`. | Inspection | none: bounded storage and bounded loops are checked by reading the code |
+| REQ-EMG-026 | `Svc::Emg` shall reach the operating system's object loading only through an `EmgSuiteLoader` interface with load, symbol lookup and unload operations on an opaque handle, which exposes no type specific to one platform's loader. A platform is supported by providing an implementation of it. | Unit Test, Inspection | Runner.RunnerBadSuiteTable, Runner.RunnerLoadStatusesMapped, Loader.* |
+| REQ-EMG-027 | `Svc::Emg` shall pass the loader the suite directory and the suite name, not a file path, so that each loader chooses the file name its platform requires. The POSIX loader shall use `dlopen`, `dlsym` and `dlclose` and load `<directory>/<suite>.so` (`.dylib` on macOS). | Unit Test | Loader.LoaderLoadsLooksUpUnloads, Loader.LoaderMissingFile, Loader.LoaderNotAnObject, Loader.LoaderNameTooLong, Loader.LoaderUnknownSymbol, Loader.LoaderUnloadWhenNotLoaded |
+| REQ-EMG-028 | `Svc::Emg` shall unload a suite's object file when its last test finishes, when the run ends, or when the run is stopped, after calling the suite's optional cleanup function if it has one. | Unit Test | Runner.RunnerWalksAllTests, Runner.RunnerCleanupOnlyWhenPresent, Runner.RunnerKeepsSuiteLoadedWithinALine |
+| REQ-EMG-029 | `Svc::Emg` shall take one suite directory in `configure()` and load every suite named in the control file from it. It shall look up the suite's registration function by the unmangled name `<suite>_emg_register` and its optional cleanup function by `<suite>_emg_cleanup`. | Unit Test | Runner.RunnerWalksAllTests, Runner.RunnerDirectoryTooLong, Runner.RunnerNoRegisterFunction, Runner.RunnerRegisterNameTooLong |
+| REQ-EMG-030 | The table returned by a suite's registration function shall carry a layout version. `Svc::Emg` shall reject a suite whose version it does not support, reporting `SuiteLoadFailed` with `REGISTER_FAILED`. | Unit Test | Runner.RunnerBadSuiteTable |
+| REQ-EMG-031 | `Svc::Emg` shall let a test request a system reset, declaring the reset as expected and writing that to memory, with a valid CRC, before the request is sent. Ending a run shall clear the declaration. | Unit Test | ResetRequest.RequestResetDeclaresBeforeSending, ResetRequest.RequestResetThenResume, ResetRequest.RequestResetPlatformDoesNothing, Run.RunResetExpectedClearedAtRunEnd |
+| REQ-EMG-032 | `Svc::Emg` shall refuse a test's command that does not fit in a command packet, sending nothing and reporting `CommandNotSent`. | Unit Test | Commanding.CmdTooLarge |
+| REQ-EMG-033 | `Svc::Emg` shall provide a VxWorks `EmgSuiteLoader` that loads `<directory>/<suite>.o` with the VxWorks module loader, closes the file whether or not it loaded, finds functions in the system symbol table, and unloads a module by the name of its object file and its directory. | Unit Test | VxWorksLoader.VxLoadsAndUnloads, VxWorksLoader.VxLoadSequence, VxWorksLoader.VxNamesAndPaths, VxWorksLoader.VxOpenFails, VxWorksLoader.VxLoadModuleFails, VxWorksLoader.VxLookupFindsAndMisses, VxWorksLoader.VxWorksWithRunner |
+| REQ-EMG-034 | The VxWorks loader shall refuse a directory or suite name that does not fit, a suite whose file is missing, and a load when every slot is in use, without opening anything it cannot also release. It shall free a suite's slot when it unloads it even if VxWorks refuses, counting the refusal, and shall unload any suite still loaded when it is destroyed. A handle that is not one of its own shall be refused with an assert. | Unit Test | VxWorksLoader.VxNamesTooLong, VxWorksLoader.VxMissingFile, VxWorksLoader.VxSlotsFillAndFree, VxWorksLoader.VxUnloadFailureCounted, VxWorksLoader.VxUnloadWhenNotLoaded, VxWorksLoader.VxDestructorUnloads, VxWorksLoaderDeathTest.VxHandleFromElsewhereIsCaught |
+
+## 3. Test runner design
+
+### 3.1 Position and persistence
+
+The runner's position is two numbers kept in persistent state: `nextSuiteLine`, the 1-based number of a test line in
+the control file (blank lines and `#` comments are not counted), and `nextTestNum`, the test number to run next in
+that suite. `NO_TEST` (0) for the test number means "the first test the line names". `nextSuiteLine == 0` means the
+run is over. The position is written, and the CRC updated, **before** a test runs, so a test that resets the system
+resumes at the *following* test rather than repeating itself forever.
+
+### 3.2 One step per tick
+
+`schedIn` is a 1 Hz tick. Each tick does at most one of the following, so the work between ticks is bounded and the
+runner never waits inside the component:
+
+| Runner state | A tick does |
+|---|---|
+| IDLE / FINISHED | nothing, unless auto-start applies |
+| WAITING | counts the wait down; when it reaches 0, moves to RUNNING |
+| RUNNING | loads the suite if needed, runs one test, advances the position, then moves to WAITING, or to FINISHED if no tests remain or STOP was requested |
+
+Only the test itself blocks, and only EMG's own thread. `schedIn` is `async ... drop`, so ticks that arrive during a
+test are dropped instead of queueing.
+
+### 3.3 Suite loading
+
+A suite is loaded when the position moves to a suite whose tests are not loaded, and unloaded when its last test
+finishes, the run ends, or the run is stopped. Before unloading, `<suite>_emg_cleanup` is called if the suite exports
+it. A suite is never left loaded between runs.
+
+### 3.4 Control file edits during a run
+
+The file is read once per test, by line number, and nothing is cached. A file edited while a run is under way is
+therefore read as it is at each step. This is deliberate (nothing stale is trusted after a reset) and a limitation
+(an edit can move the position), so the file should be left alone while a run is under way.
+
+### 3.5 Reset handling
+
+A run that is in progress when a reset happens is recorded in persistent state (`runInProgress`). On the first
+`START` after a reset, or on the first tick if auto-start applies, EMG reports `ResumedAfterReset` with whether the
+last test declared the reset through `setResetExpected`. An unexpected reset adds an error in the RESET category and
+reports `UnexpectedReset`. The run then continues from the persisted position.
+
+### 3.6 Commands sent by a test
+
+`sendCmd(opcode, expected, timeoutMs, line, args...)` builds a command packet the way a sequencer does: the packet
+descriptor, the opcode, then the arguments with no length in front of them. It sends the packet on `cmdOut` with a
+context that is new for every send, and waits for a response on `cmdResponseIn`.
+
+The command dispatcher returns the context it was given, in the sequence field of the response. EMG records a response
+only if both the context and the opcode match the command it is waiting on, and only the first. Three consequences:
+
+- A late response to a command that already timed out cannot be taken for the answer to the next one.
+- A second response to the same command is dropped.
+- Contexts start at 1, skip 0, and wrap from the largest value back to 1.
+
+`cmdResponseIn` is a `sync` input. A blocked test is still inside the `schedIn` handler, so an `async` input would
+leave the response in EMG's own queue until the test gave up.
+
+Arguments are serialized as the C++ type they are passed as. Pass each as the type the command declares: a `U8`
+argument must be a `U8`, not an `int`, or four bytes are sent and the dispatcher refuses the command.
+
+### 3.7 Resetting the system from a test
+
+`requestReset(line)` writes `resetExpected` to memory, with a valid CRC, **before** it sends on `resetRequest`, because
+the reset may happen inside that call and nothing after it is certain to run. It reports `ResetRequested`. The reset
+itself is counted once, when the run resumes, so a request is not a check.
+
+If `resetRequest` is not connected nothing can reset the system. EMG then makes no declaration, because one would only
+excuse a later reset nobody asked for, reports `ResetNotConnected`, and counts a failed RESET check.
+
+If the platform ignores the request, the declaration stays in force until the run ends, which clears it. A test that
+carries on may call `setResetExpected(false)` to withdraw it sooner.
+
+What resets the system is outside EMG. `resetRequest` is a port, and a deployment connects it to whatever resets the
+processor on that platform.
+
+## 4. Writing a suite
+
+A suite is one source file built as a shared object named after the suite. It exports a registration function, and
+optionally a cleanup function:
+
+```cpp
+#include <Svc/Emg/Emg.hpp>
+#include <Svc/Emg/EmgSuite.hpp>
+
+static void testOne(Svc::Emg& emg) {
+    emg.verifyEvent(0x1234, nullptr, 0, 5000, __LINE__);
+}
+
+static const Svc::EmgTestCase tests[] = {
+    {1, "REQ-1", "checks the thing", testOne},
+};
+static const Svc::EmgSuiteTable table = {Svc::EMG_SUITE_ABI_VERSION, tests, 1};
+
+extern "C" const Svc::EmgSuiteTable* mysuite_emg_register() { return &table; }
+extern "C" void mysuite_emg_cleanup() {}   // optional
+```
+
+The control file then names the suite, `mysuite all` or `mysuite 1-3,5`. The table is checked when the suite is
+loaded: the layout version, a test count of 1 to `EmgCfg::MAX_TESTS_PER_SUITE`, test numbers of 1 or more that are not
+repeated, and non-null functions and text. A suite that fails any of these is refused with `SuiteLoadFailed`.
+
+What a test can call:
+
+| Call | Does |
+|---|---|
+| `verifyEvent(id, expected, size, timeoutMs, line)` | waits for an event with that id, whose leading argument bytes equal `expected` |
+| `verifyEventAbsent(id, timeoutMs, line)` | passes if no event with that id arrives in the time |
+| `countEvents(id)`, `clearEvents()` | count, or discard, the recorded events |
+| `verifyTlm<T>(id, value, timeoutMs, line)` | waits for a channel to equal a value |
+| `verifyTlmMasked<T>`, `verifyTlmNear<T>` | the same with a bit mask, or within a tolerance |
+| `getTlm<T>(id, value, line)` | reads a channel once |
+| `verifyTlmSeen<T>(id, value, timeoutMs, line)` | waits for the telemetry tap to have seen a value, even if replaced since |
+| `sendCmd(opcode, expected, timeoutMs, line, args...)` | sends a command and checks its response |
+| `setResetExpected(bool)`, `requestReset(line)` | declare, or cause, a reset |
+
+Each verifying call counts as one check and reports a failure with `CheckFailed`. A test passes if and only if none of
+its checks failed. The event and telemetry history is cleared before and after each test, so a test sees only what
+happened during it.
+
+## 5. VxWorks loader
+
+`EmgVxWorksSuiteLoader` is the second `EmgSuiteLoader`. It differs from the POSIX loader in three ways that a suite
+author should know:
+
+- A suite is a plain relocatable object, `<suite>.o`, not a shared object. VxWorks links it as it loads it.
+- Loaded symbols go into the **system** symbol table, which is global. Two loaded objects that define the same symbol
+  name collide, and a function's name tells the loader which suite it belongs to only by convention, so a suite's
+  functions must be named `<suite>_...`. `<suite>_emg_register` and `<suite>_emg_cleanup` follow it.
+- VxWorks unloads a module by the name of its object file and its directory, not by a handle. The loader keeps both
+  for each loaded suite in a small fixed set of slots, and the handle it returns points at a slot.
+
+The loader's decisions do not depend on VxWorks, so they are separated from the calls. `EmgVxWorksApi` is an interface
+of the five calls the loader makes (open, close, load a module, find a function, unload a module). The loader uses it
+and is tested on any host against a fake that records the order of the calls and fails on request. The one class that
+makes the real calls, in `EmgVxWorksApiImpl.cpp`, is compiled only when `CMAKE_SYSTEM_NAME` is `VxWorks`.
+
+**What has not been checked.** `EmgVxWorksApiImpl.cpp` has never been compiled or run, because there is no VxWorks
+toolchain on the machine where it was written. Its calls follow the module loading the earlier test harness did on
+VxWorks: `open`, `loadModule` with all symbols, `close`, `symFindByNameAndType` against the system symbol table, and
+`unldByNameAndPath`. The signatures, the `sysSymTbl` name and the headers must be checked against the VxWorks version
+in use before it is relied on. Nothing else in the loader needs VxWorks to be checked.
+
+The runtime pairing is also unchecked: a suite built for VxWorks must call `Svc::Emg`, and how the deployment exports
+that to loaded modules is a link-time matter that depends on how the deployment image is built.
+
+## 6. Known limitations
+
+Not provided in this version:
+
+- Event counts by severity: severity is not in the event packet. Counting by id is provided instead.
+- Telling telemetry types of the same size apart. A value is read as `T` when its serialized size is `sizeof(T)`, so a
+  `U32`, an `I32` and an `F32` channel cannot be distinguished by EMG.
+- Verifying telemetry values longer than `EmgCfg::MAX_TLM_SAMPLE_BYTES` through the telemetry tap; such samples are
+  recorded as truncated and never match.
+- Log files of test output. Results are reported as events and telemetry.
+- Data product verification.
+- What resets the system. `resetRequest` is a port that a deployment connects to the platform's reset.
+- Loading a relocatable `.o` through the POSIX loader; suites there are shared objects.
+- The unit tests have been run on macOS only. The integration tests have been run on macOS and on Linux (aarch64, in
+  Docker): the Linux run loads `demoSuite.so` with `dlopen`, which checks the `.so` path and the `-rdynamic` link flag
+  end to end. Linux on x86_64 has not been run, and the unit tests have not been run on Linux.
+- The VxWorks calls (section 5) have not been compiled.
+- Branch coverage is below the 95% target (see the verification notes in the session log).

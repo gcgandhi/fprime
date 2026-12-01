@@ -1,0 +1,411 @@
+// ======================================================================
+// \title  Emg.hpp
+// \brief  Onboard integration-test harness component
+// ======================================================================
+
+#ifndef Svc_Emg_HPP
+#define Svc_Emg_HPP
+
+#include <Fw/Cmd/CmdArgBuffer.hpp>
+#include <Fw/Com/ComBuffer.hpp>
+#include <Fw/Com/ComPacket.hpp>
+#include <Fw/Types/Assert.hpp>
+#include <Fw/Types/MemAllocator.hpp>
+#include <Os/Mutex.hpp>
+#include <Svc/Emg/EmgComponentAc.hpp>
+#include <Svc/Emg/EmgCmdTracker.hpp>
+#include <Svc/Emg/EmgControlFile.hpp>
+#include <Svc/Emg/EmgEventHistory.hpp>
+#include <Svc/Emg/EmgPersistentState.hpp>
+#include <Svc/Emg/EmgRunner.hpp>
+#include <Svc/Emg/EmgSuiteLoader.hpp>
+#include <Svc/Emg/EmgTlmHistory.hpp>
+#include <Svc/Emg/EmgTlmMatch.hpp>
+#include <Svc/Emg/EmgWait.hpp>
+
+namespace Svc {
+
+class Emg final : public EmgComponentBase {
+    friend class EmgTester;
+
+  public:
+    // ----------------------------------------------------------------------
+    // Construction, initialization, and destruction
+    // ----------------------------------------------------------------------
+
+    //! Construct Emg object
+    explicit Emg(const char* const compName  //!< The component name
+    );
+
+    //! Destroy Emg object
+    ~Emg();
+
+    //! Allocate and, if valid, resume the persistent state
+    //!
+    //! The state is resumed only if the allocator reports the memory recoverable and its magic, version, CRC
+    //! and field ranges are valid. Otherwise it is initialized and PersistentStateInitialized is emitted.
+    //! Call once, after init() and before the component is used.
+    void configure(FwEnumStoreType memId,        //!< Identifier used when dealing with the Fw::MemAllocator
+                   Fw::MemAllocator& allocator   //!< Allocator for the persistent state. MUST outlive the component
+    );
+
+    //! Tell the runner where the plan and the suites are, and how to load a suite
+    //!
+    //! Call after configure(). Until it is called START refuses to run. The loader must outlive the component.
+    //! \return false, leaving the runner unconfigured, if a path does not fit
+    bool configureRunner(const char* controlFilePath,   //!< path of the test control file
+                         const char* suiteDirectory,    //!< directory suites are loaded from
+                         EmgSuiteLoader& loader         //!< how suites are loaded
+    );
+
+    //! Free the persistent state; call once before destruction
+    void cleanup();
+
+    //! Declare that the test now running expects the system to reset, so the reset is not counted as an error
+    //!
+    //! Persisted before returning, so it survives the reset it announces.
+    void setResetExpected(bool expected);
+
+    //! Ask the platform to reset the system, having declared that the reset is expected
+    //!
+    //! The declaration is saved to memory before the request goes out, because the request may reset the system
+    //! before this call returns. If the platform does not reset, the call returns and the declaration stays in
+    //! force until the run ends, so the test should call setResetExpected(false) if it carries on.
+    //!
+    //! If resetRequest is not connected nothing can reset the system, so no declaration is made, the check fails,
+    //! and ResetNotConnected is reported.
+    //! \return true if the request was sent
+    bool requestReset(U32 line  //!< source line of the call, for CheckFailed
+    );
+
+    // ----------------------------------------------------------------------
+    // Test API: general checks
+    // ----------------------------------------------------------------------
+
+    //! Check a condition the test worked out itself
+    //!
+    //! A failed check is counted in the EXPECT category and reported with CheckFailed, with an id of 0.
+    //! \return the condition, so a test can stop early on a failure
+    bool expectTrue(bool condition, U32 line  //!< source line of the check, for CheckFailed
+    );
+
+    //! Check that a condition is false; as expectTrue, for the opposite condition
+    bool expectFalse(bool condition, U32 line);
+
+    //! Let time pass: block for durationMs, polling nothing
+    //!
+    //! For a test that needs a channel to move on, or a repeating event to repeat, before it looks. Not a check.
+    void wait(U32 durationMs);
+
+    //! Add errors the test counted itself, for a failure its own code found
+    //!
+    //! Counted in the EXTERNAL category, and the test fails if the count is above 0.
+    void addErrors(U32 count);
+
+    // ----------------------------------------------------------------------
+    // Test API: event verification
+    //
+    // These block, polling every EmgCfg::POLL_PERIOD_MS, so they must be called only from test code running on
+    // EMG's own thread. They never block the rate group.
+    // ----------------------------------------------------------------------
+
+    //! Wait up to timeoutMs for an event with the given id whose leading serialized arguments equal expected
+    //!
+    //! A failed check is counted in the EVENT category and reported with CheckFailed.
+    //!
+    //! \return true if the event was seen
+    bool verifyEvent(FwEventIdType id,
+                     const U8* expected,
+                     FwSizeType expectedSize,
+                     U32 timeoutMs,
+                     U32 line  //!< source line of the check, for CheckFailed
+    );
+
+    //! Check that no event with the given id is seen within timeoutMs
+    //! \return true if none was seen
+    bool verifyEventAbsent(FwEventIdType id, U32 timeoutMs, U32 line);
+
+    //! Number of recorded events with the given id
+    FwSizeType countEvents(FwEventIdType id) const;
+
+    //! Discard every recorded event
+    void clearEvents();
+
+    // ----------------------------------------------------------------------
+    // Test API: commanding
+    //
+    // A test sends one command at a time and waits for the answer, which the command dispatcher returns on
+    // cmdResponseIn. Arguments are serialized the way the generated command code deserializes them, so pass each
+    // argument as the type the command declares: U8 for a U8, not an int.
+    // ----------------------------------------------------------------------
+
+    //! Send a command and wait for its response
+    //!
+    //! A failed check is counted in the COMMAND category and reported with CheckFailed, and a more specific event
+    //! says whether the command was not sent, was not answered in time, or was answered differently.
+    //!
+    //! \param opcode     opcode of the command, including the component's base id
+    //! \param expected   the response the test expects, usually Fw::CmdResponse::OK
+    //! \param timeoutMs  how long to wait for the response
+    //! \param line       source line of the check, for CheckFailed
+    //! \param args       the command's arguments, each serialized in turn; none for a command without any
+    //! \return true if the command was sent and answered as expected
+    template <typename... Args>
+    bool sendCmd(FwOpcodeType opcode, Fw::CmdResponse expected, U32 timeoutMs, U32 line, const Args&... args) {
+        Fw::CmdArgBuffer buffer;
+        const bool packed = this->packArgs(buffer, args...);
+        return this->sendCmdPacked(opcode, expected, timeoutMs, line, buffer, packed);
+    }
+
+    // ----------------------------------------------------------------------
+    // Test API: telemetry verification
+    //
+    // Values are read from the telemetry channel store through tlmGet, so they are the latest value of a channel.
+    // Telemetry carries no type: a value is accepted as T if its serialized size is exactly sizeof(T), so types of
+    // the same size cannot be told apart.
+    // ----------------------------------------------------------------------
+
+    //! Wait up to timeoutMs for channel id to equal expected
+    //!
+    //! A failed check is counted in the TELEMETRY category and reported with CheckFailed.
+    //! \return true if the channel took the expected value
+    template <typename T>
+    bool verifyTlm(FwChanIdType id, T expected, U32 timeoutMs, U32 line) {
+        EmgTlmExact<T> match = {expected};
+        return this->verifyTlmMatching<T, EmgTlmExact<T>>(id, match, timeoutMs, line);
+    }
+
+    //! As verifyTlm, but only the bits selected by mask must match; for integer types
+    template <typename T>
+    bool verifyTlmMasked(FwChanIdType id, T expected, T mask, U32 timeoutMs, U32 line) {
+        EmgTlmMasked<T> match = {expected, mask};
+        return this->verifyTlmMatching<T, EmgTlmMasked<T>>(id, match, timeoutMs, line);
+    }
+
+    //! As verifyTlm, but the value need only be within tolerance of expected; for F32 and F64
+    template <typename T>
+    bool verifyTlmNear(FwChanIdType id, T expected, T tolerance, U32 timeoutMs, U32 line) {
+        EmgTlmNear<T> match = {expected, tolerance};
+        return this->verifyTlmMatching<T, EmgTlmNear<T>>(id, match, timeoutMs, line);
+    }
+
+    //! Read the current value of channel id without waiting
+    //!
+    //! A failure is counted in the TELEMETRY category and reported with CheckFailed.
+    //! \return true if the channel has a value of the size of T, which is then stored in value
+    template <typename T>
+    bool getTlm(FwChanIdType id, T& value, U32 line) {
+        const bool ok = this->readTlm<T>(id, value);
+        this->recordCheck(Emg_CheckCategory::TELEMETRY, ok, id, line);
+        return ok;
+    }
+
+    //! Wait up to timeoutMs for the telemetry tap to have seen channel id equal to expected
+    //!
+    //! This checks that a value was ever sent, which tlmGet cannot: it only holds the latest. Needs the tap wired
+    //! through tlmTapIn. A failed check is counted in the TELEMETRY category.
+    //! \return true if a sample matching expected was seen
+    template <typename T>
+    bool verifyTlmSeen(FwChanIdType id, T expected, U32 timeoutMs, U32 line) {
+        EmgWait wait(timeoutMs);
+        bool seen = this->tlmSampleSeen<T>(id, expected);
+        for (U32 poll = 0; (poll < wait.maxPolls()) && !seen && !wait.expired(); poll++) {
+            wait.pause();
+            seen = this->tlmSampleSeen<T>(id, expected);
+        }
+        this->recordCheck(Emg_CheckCategory::TELEMETRY, seen, id, line);
+        return seen;
+    }
+
+    //! Discard every sample the tap has recorded
+    void clearTlmSamples();
+
+  private:
+    // ----------------------------------------------------------------------
+    // Handler implementations for typed input ports
+    // ----------------------------------------------------------------------
+
+    void cmdResponseIn_handler(FwIndexType portNum, FwOpcodeType opCode, U32 cmdSeq,
+                               const Fw::CmdResponse& response) override;
+
+    void eventPktIn_handler(FwIndexType portNum, Fw::ComBuffer& data, U32 context) override;
+
+    void fatalIn_handler(FwIndexType portNum, FwEventIdType Id) override;
+
+    void pingIn_handler(FwIndexType portNum, U32 key) override;
+
+    void schedIn_handler(FwIndexType portNum, U32 context) override;
+
+    void tlmTapIn_handler(FwIndexType portNum, FwChanIdType id, Fw::Time& timeTag, Fw::TlmBuffer& val) override;
+
+  private:
+    // ----------------------------------------------------------------------
+    // Handler implementations for commands
+    // ----------------------------------------------------------------------
+
+    void START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void STOP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void SET_START_POINT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 suiteLine, U32 testNum) override;
+
+    void SET_VERBOSITY_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 level) override;
+
+    void SET_AUTO_START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) override;
+
+  private:
+    // ----------------------------------------------------------------------
+    // Helpers
+    // ----------------------------------------------------------------------
+
+    //! The persistent state, checked for range at each use
+    EmgPersistentState& state();
+
+    //! Count a check and, if it failed, record the failure in persistent state and report it
+    void recordCheck(Emg_CheckCategory category, bool passed, FwEventIdType checkedId, U32 line);
+
+    //! Wait until an event with the given id and leading arguments is recorded, or timeoutMs passes, polling at
+    //! the configured period
+    //! \return true if the event with the given id and arguments was found before the timeout
+    bool waitForEvent(FwEventIdType id, const U8* expected, FwSizeType expectedSize, U32 timeoutMs);
+
+    //! Serialize each argument in turn into buffer; false if one does not fit
+    bool packArgs(Fw::CmdArgBuffer& buffer) {
+        static_cast<void>(buffer);
+        return true;
+    }
+
+    template <typename First, typename... Rest>
+    bool packArgs(Fw::CmdArgBuffer& buffer, const First& first, const Rest&... rest) {
+        if (buffer.serializeFrom(first) != Fw::FW_SERIALIZE_OK) {
+            return false;
+        }
+        return this->packArgs(buffer, rest...);
+    }
+
+    //! Build the command packet, send it, and wait; the non-template half of sendCmd
+    bool sendCmdPacked(FwOpcodeType opcode,
+                       Fw::CmdResponse expected,
+                       U32 timeoutMs,
+                       U32 line,
+                       Fw::CmdArgBuffer& arguments,
+                       bool packed);
+
+    //! Report events saved before the last reset
+    void reportSavedFatals();
+
+    //! Read channel id once and decode it as T
+    template <typename T>
+    bool readTlm(FwChanIdType id, T& value) {
+        Fw::TlmBuffer buffer;
+        Fw::Time time;
+        if (!this->isConnected_tlmGet_OutputPort(0)) {
+            return false;
+        }
+        if (this->tlmGet_out(0, id, time, buffer) != Fw::TlmValid::VALID) {
+            return false;
+        }
+        return emgDecodeTlm<T>(buffer, value);
+    }
+
+    //! Poll until the channel matches, or the time is up
+    template <typename T, typename Matcher>
+    bool verifyTlmMatching(FwChanIdType id, const Matcher& matcher, U32 timeoutMs, U32 line) {
+        EmgWait wait(timeoutMs);
+        T value = T();
+        bool matched = this->readTlm<T>(id, value) && matcher(value);
+        for (U32 poll = 0; (poll < wait.maxPolls()) && !matched && !wait.expired(); poll++) {
+            wait.pause();
+            matched = this->readTlm<T>(id, value) && matcher(value);
+        }
+        this->recordCheck(Emg_CheckCategory::TELEMETRY, matched, id, line);
+        return matched;
+    }
+
+    //! True if a tap sample for id decodes as T and equals expected
+    template <typename T>
+    bool tlmSampleSeen(FwChanIdType id, T expected) const {
+        const FwSizeType total = this->m_tlmHistory.count();
+        for (FwSizeType i = 0; i < total; i++) {
+            EmgTlmHistory::Sample sample;
+            if (!this->m_tlmHistory.get(i, sample) || (sample.id != id) || sample.truncated ||
+                (sample.size != static_cast<FwSizeType>(sizeof(T)))) {
+                continue;
+            }
+            Fw::TlmBuffer buffer;
+            // The sample is untruncated and sizeof(T) bytes, which is far below the buffer's capacity
+            const Fw::SerializeStatus setStatus =
+                buffer.setBuff(sample.bytes, static_cast<Fw::Serializable::SizeType>(sample.size));
+            FW_ASSERT(setStatus == Fw::FW_SERIALIZE_OK, static_cast<FwAssertArgType>(setStatus));
+            T value = T();
+            if (emgDecodeTlm<T>(buffer, value) && (value == expected)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    //! True if the runner may accept a command that changes where the run starts
+    bool isRunnerQuiescent() const;
+
+    //! The event reason for a control file problem
+    static Emg_ControlFileError controlFileReason(EmgControlFileStatus status);
+
+    //! The event reason for a suite problem
+    static Emg_SuiteLoadError suiteLoadReason(EmgSuiteProblem problem);
+
+    //! Move the runner to a new state and report it
+    void setRunnerState(Emg_RunnerState runnerState);
+
+    //! Begin a run from the persisted position
+    //! \return false if the runner is not configured or the control file cannot be used
+    bool beginRun();
+
+    //! Do one step of the runner: count a wait down, or run one test
+    void stepRunner();
+
+    //! Run the test the runner chose and account for its result
+    void runChosenTest(const EmgNext& chosen);
+
+    //! Start a run by itself, once per boot, if auto-start is on and the control file exists
+    void maybeAutoStart();
+
+    //! End the run: unload, report, and leave the position where it is
+    void endRun(bool stopped);
+
+    //! Report why the runner stopped on a control file or suite problem, and end the run
+    void failRun(const EmgNext& next);
+
+    //! Account for a reset that happened while a run was under way, once, at the start of resuming
+    void accountForReset();
+
+    //! True if STOP has been requested since the run began; clears nothing
+    bool stopRequested() const;
+
+  private:
+    // ----------------------------------------------------------------------
+    // Member variables
+    // ----------------------------------------------------------------------
+
+    FwEnumStoreType m_memId;          //!< Identifier the persistent state was allocated under
+    Fw::MemAllocator* m_allocator;    //!< Allocator that provided m_state, retained for deallocation
+    EmgPersistentState* m_state;      //!< Persistent state; points into the allocation
+    FwSizeType m_stateSize;           //!< Size of the allocation as provided
+    Emg_RunnerState m_runnerState;   //!< Current state of the test runner
+    EmgEventHistory m_history;        //!< events seen on eventPktIn
+    EmgCmdTracker m_cmdTracker;       //!< the command a test is waiting on
+    U32 m_nextContext;                //!< context given to the next command a test sends
+    EmgTlmHistory m_tlmHistory;       //!< telemetry samples seen on tlmTapIn
+    Os::Mutex m_stateLock;            //!< Guards writes to *m_state: fatalIn runs on the sender's thread, the rest on EMG's
+    EmgControlFile m_controlFile;     //!< the plan
+    EmgRunner m_runner;               //!< chooses tests and loads suites; does nothing until configureRunner()
+    U32 m_waitTicks;                  //!< ticks left in the wait between tests
+    bool m_resetAccounted;            //!< whether a reset has already been accounted for this boot
+    bool m_autoStartTried;            //!< whether auto-start has already made its one attempt this boot
+    Os::Mutex m_stopLock;             //!< Guards m_stopRequested, which STOP sets from the caller's thread
+    bool m_stopRequested;             //!< STOP was received and the run has not ended
+};
+
+}  // namespace Svc
+
+#endif
