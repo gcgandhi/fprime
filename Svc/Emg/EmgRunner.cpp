@@ -91,6 +91,14 @@ bool EmgRunner::isLoaded() const {
     return this->m_loaded.isLoaded();
 }
 
+U32 EmgRunner::loadedNumTests() const {
+    return (this->m_table != nullptr) ? this->m_table->numTests : 0U;
+}
+
+bool EmgRunner::isLastTestOfSuite() const {
+    return this->m_unloadAfterTest;
+}
+
 U32 EmgRunner::cleanupsCalled() const {
     return this->m_cleanups;
 }

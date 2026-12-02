@@ -32,9 +32,9 @@ Behavior that affects users:
 | REQ-EMG-003 | `Svc::Emg` shall assert that every stored index or count read from persistent state is within range before using it. | Unit Test | PersistentState.RangeChecksEachField, PersistentState.CorruptRangeInitializes |
 | REQ-EMG-004 | `Svc::Emg` shall accept event packets on `eventPktIn`, decode each as an `Fw::LogPacket`, and record its id, time tag and argument bytes in an event history of `EmgCfg::MAX_EVENTS` entries. An undecodable packet shall be dropped and reported with `EventPacketDropped`. | Unit Test | Events.HistoryRecordsAndCounts, Events.HistoryRejectsBadPackets, Events.EventPacketRecorded, Events.EventPacketDropped, Events.EventPacketNotAnEvent, Events.HistoryTruncatesLongArguments |
 | REQ-EMG-005 | When the event history is full, `Svc::Emg` shall discard all recorded events, emit `EventHistoryCleared`, and then record the new event. | Unit Test | Events.HistoryClearsWhenFull, Events.EventPacketCleared |
-| REQ-EMG-006 | `Svc::Emg` shall let a test verify that an event with a given id was recorded, optionally with expected argument values, waiting up to a test-supplied timeout. Verifying that an event was not recorded shall also be supported. | Unit Test | Events.HistoryMatchesArguments, Events.VerifyEventFound, Events.VerifyEventArguments, Events.VerifyEventTimesOut, Events.VerifyEventArrivesLate, Events.VerifyEventAbsent, Events.VerifyEventAbsentFails |
-| REQ-EMG-007 | `Svc::Emg` shall let a test count recorded events by id and clear the event history. It shall clear the history after each test. | Unit Test | Events.HistoryRecordsAndCounts, Events.HistoryClear, Events.VerifyEventAbsentFails, Run.RunClearsHistoryAroundTests |
-| REQ-EMG-008 | `Svc::Emg` shall save the id of each FATAL event announced on `fatalIn` into persistent state, keeping the latest `EmgCfg::MAX_FATALS_SAVED`, and shall then forward it on `fatalOut`. After a reset it shall report the saved ids with `SavedFatal`. | Unit Test | Events.FatalsSaved, Events.FatalsWrap, Events.FatalsReportedAfterReset, PassThrough.FatalForwarded, PassThrough.UnconnectedForwardsAreHarmless |
+| REQ-EMG-006 | `Svc::Emg` shall let a test verify that an event with a given id was recorded, optionally with expected argument values, given either as raw bytes or as typed values serialized as the event serializes them, waiting up to a test-supplied timeout. Verifying that an event was not recorded shall also be supported. | Unit Test | Events.HistoryMatchesArguments, Events.VerifyEventFound, Events.VerifyEventArguments, Events.VerifyEventTimesOut, Events.VerifyEventArrivesLate, Events.VerifyEventAbsent, Events.VerifyEventAbsentFails, Audit.TypedEventArgs, Audit.TypedEventArgsMismatch, Audit.TypedEventArgsTooLarge, Audit.TypedEventArgsString, Audit.MacrosCaptureLine |
+| REQ-EMG-007 | `Svc::Emg` shall let a test count recorded events by id and clear the event history. It shall clear the event history and the telemetry tap's samples before and after each test, except that the first test after a reset keeps the FATALs put back in the history. | Unit Test | Events.HistoryRecordsAndCounts, Events.HistoryClear, Events.VerifyEventAbsentFails, Run.RunClearsHistoryAroundTests, Audit.TelemetrySamplesClearedAfterTest, Audit.FatalsKeptForFirstTestOnly |
+| REQ-EMG-008 | `Svc::Emg` shall save the id of each FATAL event announced on `fatalIn` into persistent state, keeping the latest `EmgCfg::MAX_FATALS_SAVED`, and shall then forward it on `fatalOut`. After a reset it shall report the saved ids with `SavedFatal`, once each, and put each back in the event history so a test can verify it. | Unit Test | Events.FatalsSaved, Events.FatalsWrap, Events.FatalsReportedAfterReset, Audit.FatalsPutBackInHistory, Audit.FatalsKeptForFirstTestOnly, Audit.NoFatalsMeansNoKeep, PassThrough.FatalForwarded, PassThrough.UnconnectedForwardsAreHarmless |
 | REQ-EMG-009 | `Svc::Emg` shall let a test get a telemetry channel's current value through `tlmGet`, and verify it equals an expected value, waiting up to a test-supplied timeout. Integer checks shall support an optional bit mask and floating-point checks a tolerance. | Unit Test | Telemetry.VerifyTlmExact, Telemetry.VerifyTlmMismatch, Telemetry.VerifyTlmArrivesLate, Telemetry.VerifyTlmMasked, Telemetry.VerifyTlmNear, Telemetry.VerifyTlmNearRejectsNan, Telemetry.GetTlmReads |
 | REQ-EMG-010 | `Svc::Emg` shall record a failed check, rather than a match, when a channel has never been written, when `tlmGet` is not connected, or when the value's serialized size is not the size of the type the test expects. | Unit Test | Telemetry.VerifyTlmWrongSize, Telemetry.VerifyTlmNoValue, Telemetry.VerifyTlmNotConnected, Telemetry.GetTlmFails |
 | REQ-EMG-011 | `Svc::Emg` shall record the last value seen per channel from `tlmTapIn`, forward each value on `tlmTapOut`, and let a test verify that a value was ever seen. | Unit Test | Telemetry.TlmSeenFindsEarlierValue, Telemetry.TlmSeenMissesUnsentValue, Telemetry.TlmTapRecordsAndForwards, Telemetry.TlmSamplesClear, Telemetry.TlmHistoryRecords, Telemetry.TlmHistoryWraps, Telemetry.TlmHistoryTruncates, PassThrough.TlmForwarded |
@@ -44,13 +44,13 @@ Behavior that affects users:
 | REQ-EMG-015 | `Svc::Emg` shall report a test as passed if and only if no check failed during it, emitting `TestPassed` or `TestFailed` with the number of checks and errors, and shall keep per-run counts of tests run, passed, failed and total errors. | Unit Test | Run.RunCountsPassAndFail, Run.RunWholeSuite, Run.RunAgainResetsCounts |
 | REQ-EMG-016 | `Svc::Emg` shall wait `EmgCfg::WAIT_BETWEEN_TESTS_SEC` seconds between tests, counted in `schedIn` ticks, and shall not block its thread to do so. | Unit Test, Inspection | Run.RunWaitsBetweenTests |
 | REQ-EMG-017 | The `START` command shall begin a run from the persisted start point, and shall be ignored with `CommandIgnored` unless the runner is idle or finished. | Unit Test, Integration Test | Start.StartRefusedUnconfigured, Start.StartRefusedWhileRunning, Run.RunWholeSuite, Run.RunAgainAfterFinishing |
-| REQ-EMG-018 | The `STOP` command shall end the run after the current test finishes, and shall take effect while a test is running. It shall emit `StopRequested`. | Unit Test, Integration Test | Commands.StopAccepted, Run.RunStopBetweenTests, Run.RunStopDuringTest, Run.RunStopBeforeTick |
+| REQ-EMG-018 | The `STOP` command, and a test's call to `stop()`, shall end the run after the test in progress finishes, and shall take effect while a test is running. Each shall emit `StopRequested`. | Unit Test, Integration Test | Commands.StopAccepted, Run.RunStopBetweenTests, Run.RunStopDuringTest, Run.RunStopBeforeTick, Audit.StopFromATest |
 | REQ-EMG-019 | The `SET_START_POINT` command shall set the suite line and test number the next run starts at, treating zero as 1, and emit `StartPointSet` with the values in effect. | Unit Test | Commands.SetStartPoint, Commands.SetStartPointZeroIsOne, Commands.SetStartPointAcceptedWhenFinished, Commands.SetStartPointRefusedWhileRunning, Run.RunFromStartPoint |
 | REQ-EMG-020 | The `SET_AUTO_START` command shall set whether `Svc::Emg` starts a run by itself when the control file exists, and `SET_VERBOSITY` shall store a verbosity level of 0 to 2, refusing a higher one. They shall emit `AutoStartSet` and `VerbositySet`. | Unit Test | Commands.SetAutoStart, Commands.SetAutoStartInvalid, Commands.SetVerbosity, Commands.SetVerbosityInvalid, Run.RunAutoStart* |
 | REQ-EMG-021 | `Svc::Emg` shall let a test declare that a reset is expected, shall persist the declaration, and shall on the next start detect a reset, emitting `ResumedAfterReset` with whether it was expected. An unexpected reset shall add an error to the run and emit `UnexpectedReset`. | Unit Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunNoResetWhenNothingWasRunning, Run.RunResetExpectedClearedAtRunEnd, Run.SetResetExpectedPersists |
-| REQ-EMG-022 | After a reset, `Svc::Emg` shall resume the run at the persisted next test, and shall retain the persisted per-category error counts. | Unit Test, Integration Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunPositionSavedBeforeTest, Runner.RunnerResumesFromPosition |
+| REQ-EMG-022 | After a reset, `Svc::Emg` shall resume the run at the persisted next test, and shall retain the persisted per-category error counts. | Unit Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunPositionSavedBeforeTest, Runner.RunnerResumesFromPosition, ResetRequest.RequestResetThenResume |
 | REQ-EMG-023 | `Svc::Emg` shall let a test request a reset through `resetRequest`, and shall emit `ResetNotConnected` if the port is not connected. | Unit Test | ResetRequest.* |
-| REQ-EMG-024 | `Svc::Emg` shall report its runner state, current suite and test, and run counts as telemetry, and report each failed check with `CheckFailed`, identifying the check category, the id checked and the source line. | Unit Test | Run.RunEmitsEventsAndTelemetry, Run.RunRunnerStateReported, Events.TelemetryWritten, Events.VerifyEventArguments |
+| REQ-EMG-024 | `Svc::Emg` shall report its runner state, current suite, current suite line and test, and run counts as telemetry, report each suite with `SuiteStarted` and `SuiteResult`, and report each failed check with `CheckFailed`, identifying the check category, the id checked and the source line. | Unit Test | Run.RunEmitsEventsAndTelemetry, Run.RunRunnerStateReported, Events.TelemetryWritten, Events.VerifyEventArguments, Audit.SuiteEventsAndTelemetry, Audit.SuiteEventsForTwoSuites, Audit.SuiteResultCountsFailures |
 | REQ-EMG-025 | `Svc::Emg` shall perform every event, telemetry and command data-path operation in bounded time, using fixed-size storage whose sizes come from `EmgCfg`. | Inspection | none: bounded storage and bounded loops are checked by reading the code |
 | REQ-EMG-026 | `Svc::Emg` shall reach the operating system's object loading only through an `EmgSuiteLoader` interface with load, symbol lookup and unload operations on an opaque handle, which exposes no type specific to one platform's loader. A platform is supported by providing an implementation of it. | Unit Test, Inspection | Runner.RunnerBadSuiteTable, Runner.RunnerLoadStatusesMapped, Loader.* |
 | REQ-EMG-027 | `Svc::Emg` shall pass the loader the suite directory and the suite name, not a file path, so that each loader chooses the file name its platform requires. The POSIX loader shall use `dlopen`, `dlsym` and `dlclose` and load `<directory>/<suite>.so` (`.dylib` on macOS). | Unit Test | Loader.LoaderLoadsLooksUpUnloads, Loader.LoaderMissingFile, Loader.LoaderNotAnObject, Loader.LoaderNameTooLong, Loader.LoaderUnknownSymbol, Loader.LoaderUnloadWhenNotLoaded |
@@ -61,6 +61,7 @@ Behavior that affects users:
 | REQ-EMG-032 | `Svc::Emg` shall refuse a test's command that does not fit in a command packet, sending nothing and reporting `CommandNotSent`. | Unit Test | Commanding.CmdTooLarge |
 | REQ-EMG-033 | `Svc::Emg` shall provide a VxWorks `EmgSuiteLoader` that loads `<directory>/<suite>.o` with the VxWorks module loader, closes the file whether or not it loaded, finds functions in the system symbol table, and unloads a module by the name of its object file and its directory. | Unit Test | VxWorksLoader.VxLoadsAndUnloads, VxWorksLoader.VxLoadSequence, VxWorksLoader.VxNamesAndPaths, VxWorksLoader.VxOpenFails, VxWorksLoader.VxLoadModuleFails, VxWorksLoader.VxLookupFindsAndMisses, VxWorksLoader.VxWorksWithRunner |
 | REQ-EMG-034 | The VxWorks loader shall refuse a directory or suite name that does not fit, a suite whose file is missing, and a load when every slot is in use, without opening anything it cannot also release. It shall free a suite's slot when it unloads it even if VxWorks refuses, counting the refusal, and shall unload any suite still loaded when it is destroyed. A handle that is not one of its own shall be refused with an assert. | Unit Test | VxWorksLoader.VxNamesTooLong, VxWorksLoader.VxMissingFile, VxWorksLoader.VxSlotsFillAndFree, VxWorksLoader.VxUnloadFailureCounted, VxWorksLoader.VxUnloadWhenNotLoaded, VxWorksLoader.VxDestructorUnloads, VxWorksLoaderDeathTest.VxHandleFromElsewhereIsCaught |
+| REQ-EMG-035 | `Svc::Emg` shall let a test check a condition it worked out itself, wait without checking anything, and count failures its own code found, with the count held at the largest value rather than wrapped. | Unit Test | General.ExpectTruePasses, General.ExpectTrueFails, General.ExpectFalseBothWays, General.WaitTakesTime, General.WaitZeroReturnsAtOnce, General.AddErrorsFailsTheTest, General.AddErrorsSaturates |
 
 ## 3. Test runner design
 
@@ -83,6 +84,10 @@ runner never waits inside the component:
 | WAITING | counts the wait down; when it reaches 0, moves to RUNNING |
 | RUNNING | loads the suite if needed, runs one test, advances the position, then moves to WAITING, or to FINISHED if no tests remain or STOP was requested |
 
+A suite is announced with `SuiteStarted` as it is loaded (its name, control file line and the number of tests it
+registers) and reported with `SuiteResult` when its last chosen test has run, with how many tests ran and how many
+failed. The channel `CurrentSuite` holds the name of the suite being run.
+
 Only the test itself blocks, and only EMG's own thread. `schedIn` is `async ... drop`, so ticks that arrive during a
 test are dropped instead of queueing.
 
@@ -104,6 +109,11 @@ A run that is in progress when a reset happens is recorded in persistent state (
 `START` after a reset, or on the first tick if auto-start applies, EMG reports `ResumedAfterReset` with whether the
 last test declared the reset through `setResetExpected`. An unexpected reset adds an error in the RESET category and
 reports `UnexpectedReset`. The run then continues from the persisted position.
+
+FATAL events announced on `fatalIn` are saved in persistent state, three at most. When EMG starts over resumed state it
+reports each with `SavedFatal`, oldest first, puts each back in the event history as an event with no arguments, stamped
+with the time of the restart because the original time is not saved, and clears the saved ring so each is reported once.
+The first test of the next run does not have the history cleared before it, so it can `verifyEvent` them.
 
 ### 3.6 Commands sent by a test
 
@@ -169,7 +179,8 @@ What a test can call:
 
 | Call | Does |
 |---|---|
-| `verifyEvent(id, expected, size, timeoutMs, line)` | waits for an event with that id, whose leading argument bytes equal `expected` |
+| `verifyEventArgs(id, timeoutMs, line, args...)` | waits for an event with that id whose leading arguments equal `args`, serialized as the event serializes them |
+| `verifyEvent(id, expected, size, timeoutMs, line)` | the same with the argument bytes given raw, or `nullptr, 0` for any arguments |
 | `verifyEventAbsent(id, timeoutMs, line)` | passes if no event with that id arrives in the time |
 | `countEvents(id)`, `clearEvents()` | count, or discard, the recorded events |
 | `verifyTlm<T>(id, value, timeoutMs, line)` | waits for a channel to equal a value |
@@ -177,11 +188,20 @@ What a test can call:
 | `getTlm<T>(id, value, line)` | reads a channel once |
 | `verifyTlmSeen<T>(id, value, timeoutMs, line)` | waits for the telemetry tap to have seen a value, even if replaced since |
 | `sendCmd(opcode, expected, timeoutMs, line, args...)` | sends a command and checks its response |
+| `expectTrue(cond, line)`, `expectFalse(cond, line)` | a check on a condition the test worked out itself |
+| `wait(ms)` | lets time pass; not a check |
+| `addErrors(n)` | counts failures the test found itself |
+| `stop()` | ends the run after the calling test finishes, as the STOP command does |
 | `setResetExpected(bool)`, `requestReset(line)` | declare, or cause, a reset |
 
+`EMG_EXPECT_TRUE(emg, cond)`, `EMG_EXPECT_FALSE`, `EMG_VERIFY_EVENT`, `EMG_VERIFY_EVENT_ARGS`, `EMG_VERIFY_EVENT_ABSENT`,
+`EMG_VERIFY_TLM(emg, type, ...)` and `EMG_SEND_CMD` each expand to the call above with `__LINE__` filled in. They are
+macros only for the line number.
+
 Each verifying call counts as one check and reports a failure with `CheckFailed`. A test passes if and only if none of
-its checks failed. The event and telemetry history is cleared before and after each test, so a test sees only what
-happened during it.
+its checks failed. The event history and the telemetry tap's samples are both cleared before and after each test, so a
+test sees only what happened during it. The one exception: after a reset, the FATALs that were saved before it are put
+back in the event history (section 3.5), and the first test of the resumed run keeps them so it can verify them.
 
 ## 5. VxWorks loader
 

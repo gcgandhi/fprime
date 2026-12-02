@@ -28,8 +28,12 @@ Emg::Emg(const char* const compName)
       m_controlFile(),
       m_runner(),
       m_waitTicks(0),
+      m_suiteName(),
+      m_suiteTestsRun(0),
+      m_suiteTestsFailed(0),
       m_resetAccounted(false),
       m_autoStartTried(false),
+      m_keepHistoryOnce(false),
       m_stopLock(),
       m_stopRequested(false) {}
 
@@ -47,6 +51,10 @@ void Emg::configure(FwEnumStoreType memId, Fw::MemAllocator& allocator) {
     this->m_waitTicks = 0;
     this->m_resetAccounted = false;
     this->m_autoStartTried = false;
+    this->m_keepHistoryOnce = false;
+    this->m_suiteName[0] = '\0';
+    this->m_suiteTestsRun = 0;
+    this->m_suiteTestsFailed = 0;
     {
         Os::ScopeLock lock(this->m_stopLock);
         this->m_stopRequested = false;
@@ -215,6 +223,15 @@ bool Emg::verifyEvent(FwEventIdType id, const U8* expected, FwSizeType expectedS
     return found;
 }
 
+bool Emg::verifyEventPacked(FwEventIdType id, Fw::LogBuffer& arguments, bool packed, U32 timeoutMs, U32 line) {
+    if (!packed) {
+        // The arguments do not fit in an event, so no event could carry them: the check fails without waiting
+        this->recordCheck(Emg_CheckCategory::EVENT, false, id, line);
+        return false;
+    }
+    return this->verifyEvent(id, arguments.getBuffAddr(), static_cast<FwSizeType>(arguments.getSize()), timeoutMs, line);
+}
+
 bool Emg::verifyEventAbsent(FwEventIdType id, U32 timeoutMs, U32 line) {
     // Present at any point in the window fails the check; the window is the same bounded wait as for presence
     const bool seen = this->waitForEvent(id, nullptr, 0, timeoutMs);
@@ -294,8 +311,16 @@ void Emg::reportSavedFatals() {
         persistent.fatalTail = 0U;
         persistent.updateCrc();
     }
+    this->m_keepHistoryOnce = (count > 0U);
+    // The original time was not saved, so the events are stamped with the time of this restart
+    const Fw::Time now = this->getTime();
     for (U32 i = 0; i < count; i++) {
         this->log_WARNING_HI_SavedFatal(ids[i]);
+        // Put them back in the history too, so a test can verify a FATAL that came before a reset with verifyEvent
+        FwSizeType cleared = 0;
+        const EmgEventAddResult added = this->m_history.addSynthetic(static_cast<FwEventIdType>(ids[i]), now, cleared);
+        // Nothing has been recorded yet on a restart, so the history cannot be full
+        FW_ASSERT(added == EmgEventAddResult::RECORDED, static_cast<FwAssertArgType>(added));
     }
 }
 
@@ -422,6 +447,9 @@ bool Emg::beginRun() {
         this->m_stopRequested = false;
     }
     this->m_waitTicks = 0;
+    this->m_suiteName[0] = '\0';
+    this->m_suiteTestsRun = 0;
+    this->m_suiteTestsFailed = 0;
     this->log_ACTIVITY_HI_RunStarted(line, test);
     this->setRunnerState(Emg_RunnerState::RUNNING);
     return true;
@@ -448,6 +476,7 @@ void Emg::maybeAutoStart() {
 
 void Emg::endRun(bool stopped) {
     this->m_runner.unloadSuite();
+    this->m_suiteName[0] = '\0';
     U32 tests = 0;
     U32 errors = 0;
     {
@@ -476,6 +505,11 @@ void Emg::failRun(const EmgNext& next) {
     this->endRun(false);
 }
 
+U32 Emg::testsFailedSoFar() {
+    Os::ScopeLock lock(this->m_stateLock);
+    return this->state().testsFailed;
+}
+
 void Emg::runChosenTest(const EmgNext& chosen) {
     FW_ASSERT(chosen.kind == EmgNextKind::TEST);
     FW_ASSERT(chosen.test != nullptr);
@@ -490,7 +524,12 @@ void Emg::runChosenTest(const EmgNext& chosen) {
         failedBefore = persistent.totalFailed();
     }
     this->log_ACTIVITY_LO_TestStarted(chosen.suiteLine, chosen.testNumber);
-    this->clearEvents();
+    // Each test sees only what happens during it. The one exception is the first test after a reset, which keeps the
+    // FATALs that were put back in the history, so it can verify them.
+    if (!this->m_keepHistoryOnce) {
+        this->clearEvents();
+    }
+    this->m_keepHistoryOnce = false;
     this->clearTlmSamples();
     // The test runs here. It may block, and it may reset the system; the position was saved before this call
     chosen.test->function(*this);
@@ -516,6 +555,7 @@ void Emg::runChosenTest(const EmgNext& chosen) {
         this->log_WARNING_HI_TestFailed(chosen.suiteLine, chosen.testNumber, checks, errors);
     }
     this->clearEvents();
+    this->clearTlmSamples();
 }
 
 void Emg::stepRunner() {
@@ -561,10 +601,32 @@ void Emg::stepRunner() {
         after = this->m_runner.advance(persistent, next, badLine);
         persistent.updateCrc();
     }
+    // A new suite is announced once, as it is loaded
+    if (::strncmp(this->m_suiteName, next.suite, sizeof(this->m_suiteName)) != 0) {
+        ::strncpy(this->m_suiteName, next.suite, sizeof(this->m_suiteName) - 1);
+        this->m_suiteName[sizeof(this->m_suiteName) - 1] = '\0';
+        this->m_suiteTestsRun = 0;
+        this->m_suiteTestsFailed = 0;
+        Fw::LogStringArg name(next.suite);
+        this->log_ACTIVITY_HI_SuiteStarted(name, next.suiteLine, this->m_runner.loadedNumTests());
+        Fw::TlmString suiteTlm(next.suite);
+        this->tlmWrite_CurrentSuite(suiteTlm);
+    }
+    const bool lastOfSuite = this->m_runner.isLastTestOfSuite();
     this->tlmWrite_CurrentSuiteLine(next.suiteLine);
     this->tlmWrite_CurrentTest(next.testNumber);
+    const U32 failedBefore = this->testsFailedSoFar();
     this->runChosenTest(next);
+    this->m_suiteTestsRun++;
+    if (this->testsFailedSoFar() != failedBefore) {
+        this->m_suiteTestsFailed++;
+    }
     this->m_runner.finishTest();
+    if (lastOfSuite) {
+        Fw::LogStringArg name(next.suite);
+        this->log_ACTIVITY_HI_SuiteResult(name, this->m_suiteTestsRun, this->m_suiteTestsFailed);
+        this->m_suiteName[0] = '\0';
+    }
 
     {
         Os::ScopeLock lock(this->m_stateLock);
@@ -675,12 +737,16 @@ void Emg::START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
 
-void Emg::STOP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
+void Emg::stop() {
     {
         Os::ScopeLock lock(this->m_stopLock);
         this->m_stopRequested = true;
     }
     this->log_ACTIVITY_HI_StopRequested(this->m_runnerState);
+}
+
+void Emg::STOP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
+    this->stop();
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
 

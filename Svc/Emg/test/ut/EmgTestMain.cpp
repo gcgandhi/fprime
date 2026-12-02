@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 #include "EmgTester.hpp"
+#include "STest/Random/Random.hpp"
 
 TEST(PersistentState, ColdStartInitializes) {
     Svc::EmgTester().coldStartInitializes();
@@ -93,6 +94,58 @@ TEST(Events, TelemetryWritten) {
     Svc::EmgTester().telemetryWritten();
 }
 
+TEST(Audit, StopFromATest) {
+    Svc::EmgTester().stopFromATest();
+}
+TEST(Audit, TypedEventArgs) {
+    Svc::EmgTester().typedEventArgs();
+}
+TEST(Audit, TypedEventArgsMismatch) {
+    Svc::EmgTester().typedEventArgsMismatch();
+}
+TEST(Audit, TypedEventArgsTooLarge) {
+    Svc::EmgTester().typedEventArgsTooLarge();
+}
+TEST(Audit, TypedEventArgsString) {
+    Svc::EmgTester().typedEventArgsString();
+}
+TEST(Audit, MacrosCaptureLine) {
+    Svc::EmgTester().macrosCaptureLine();
+}
+TEST(Audit, SuiteEventsAndTelemetry) {
+    Svc::EmgTester().suiteEventsAndTelemetry();
+}
+TEST(Audit, SuiteEventsForTwoSuites) {
+    Svc::EmgTester().suiteEventsForTwoSuites();
+}
+TEST(Audit, SuiteResultCountsFailures) {
+    Svc::EmgTester().suiteResultCountsFailures();
+}
+TEST(Audit, HistoryAddSynthetic) {
+    Svc::EmgTester().historyAddSynthetic();
+}
+TEST(Audit, HistorySyntheticClearsWhenFull) {
+    Svc::EmgTester().historySyntheticClearsWhenFull();
+}
+TEST(Audit, FatalsPutBackInHistory) {
+    Svc::EmgTester().fatalsPutBackInHistory();
+}
+TEST(Audit, FatalsKeptForFirstTestOnly) {
+    Svc::EmgTester().fatalsKeptForFirstTestOnly();
+}
+TEST(Audit, NoFatalsMeansNoKeep) {
+    Svc::EmgTester().noFatalsMeansNoKeep();
+}
+TEST(Audit, TelemetrySamplesClearedAfterTest) {
+    Svc::EmgTester().telemetrySamplesClearedAfterTest();
+}
+
+TEST(Scenarios, RandomUserActions) {
+    // Random sequences of START, STOP, ticks and start points, each step checked against a model of the runner. The
+    // seed is printed, and a failure can be repeated by writing it to a file named "seed" in the working directory.
+    Svc::EmgTester().randomScenario(400);
+}
+
 TEST(General, ExpectTruePasses) {
     Svc::EmgTester().expectTruePasses();
 }
@@ -156,6 +209,9 @@ TEST(Telemetry, VerifyTlmMasked) {
 }
 TEST(Telemetry, VerifyTlmNear) {
     Svc::EmgTester().verifyTlmNear();
+}
+TEST(Telemetry, VerifyTlmNearDefaultTolerance) {
+    Svc::EmgTester().verifyTlmNearDefaultTolerance();
 }
 TEST(Telemetry, VerifyTlmNearRejectsNan) {
     Svc::EmgTester().verifyTlmNearRejectsNan();
@@ -607,5 +663,6 @@ TEST(VxWorksLoaderDeathTest, VxHandleFromElsewhereIsCaught) {
 
 int main(int argc, char* argv[]) {
     ::testing::InitGoogleTest(&argc, argv);
+    STest::Random::seed();
     return RUN_ALL_TESTS();
 }

@@ -60,8 +60,11 @@ register_fprime_ut(
   AUTOCODER_INPUTS
     "${CMAKE_CURRENT_LIST_DIR}/Emg.fpp"
   SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/test/ut/EmgModel.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/test/ut/EmgTester.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/test/ut/EmgTestMain.cpp"
+  DEPENDS
+    STest
   UT_AUTO_HELPERS
 )
 

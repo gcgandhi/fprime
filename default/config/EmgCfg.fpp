@@ -21,6 +21,10 @@ module Svc {
     @ primitive type; longer values are truncated and cannot be verified
     constant MAX_TLM_SAMPLE_BYTES = 16;
 
+    @ Default tolerance for comparing a floating-point telemetry value, used
+    @ when a test does not give one
+    constant DEFAULT_FLOAT_TOLERANCE = 0.001;
+
     @ Milliseconds between polls while a test waits for an event, telemetry
     @ value or command response
     constant POLL_PERIOD_MS = 10;

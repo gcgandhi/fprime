@@ -98,6 +98,12 @@ class EmgRunner {
     //! True if a suite is loaded
     bool isLoaded() const;
 
+    //! Number of tests the loaded suite registers; 0 when none is loaded
+    U32 loadedNumTests() const;
+
+    //! True if finishTest() will unload the suite, because the test just chosen was its last
+    bool isLastTestOfSuite() const;
+
     //! Count of times a suite's cleanup function was called, for tests
     U32 cleanupsCalled() const;
 

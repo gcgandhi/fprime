@@ -50,6 +50,13 @@ class EmgEventHistory {
     //! \param cleared set to the number of events discarded when the history was full, otherwise 0
     EmgEventAddResult add(const U8* data, FwSizeType size, FwSizeType& cleared);
 
+    //! Record an event that did not arrive as a packet, such as a FATAL saved before a reset
+    //!
+    //! The event has the given id and no arguments, and the time given. Full-history handling is the same as for
+    //! add().
+    //! \param cleared set to the number of events discarded when the history was full, otherwise 0
+    EmgEventAddResult addSynthetic(FwEventIdType id, const Fw::Time& time, FwSizeType& cleared);
+
     //! Remove every event
     void clear();
 
@@ -73,6 +80,14 @@ class EmgEventHistory {
     U32 overflows() const;
 
   private:
+    //! Store one entry under the lock, clearing first if the history is full
+    EmgEventAddResult store(FwEventIdType id,
+                            const Fw::Time& time,
+                            const U8* args,
+                            FwSizeType stored,
+                            FwSizeType argSizeInPacket,
+                            FwSizeType& cleared);
+
     //! Number of valid entries, oldest first from index 0, at most MAX_EVENTS
     FwSizeType m_count;
     U32 m_totalAdded;

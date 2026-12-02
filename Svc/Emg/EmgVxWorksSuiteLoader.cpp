@@ -48,15 +48,17 @@ FwSizeType EmgVxWorksSuiteLoader::numLoaded() const {
 EmgVxWorksSuiteLoader::Slot& EmgVxWorksSuiteLoader::slotFor(const EmgLoadedSuite& loaded) const {
     FW_ASSERT(loaded.handle != nullptr);
     // A handle is the address of one of this loader's slots; anything else is memory that was never returned by
-    // load(), and acting on it would unload a module this loader does not own
+    // load(), and acting on it would unload a module this loader does not own. The search is bounded by the slot
+    // count, and ends at the matching slot.
+    FwSizeType found = MAX_LOADED;
     for (FwSizeType i = 0; i < MAX_LOADED; i++) {
         if (loaded.handle == &this->m_slots[i]) {
-            FW_ASSERT(this->m_slots[i].used, static_cast<FwAssertArgType>(i));
-            return this->m_slots[i];
+            found = i;
         }
     }
-    FW_ASSERT(false);
-    return this->m_slots[0];  // not reached: the assert above does not return
+    FW_ASSERT(found < MAX_LOADED, static_cast<FwAssertArgType>(found));
+    FW_ASSERT(this->m_slots[found].used, static_cast<FwAssertArgType>(found));
+    return this->m_slots[found];
 }
 
 EmgLoadStatus EmgVxWorksSuiteLoader::load(const char* directory, const char* suiteName, EmgLoadedSuite& loaded) {

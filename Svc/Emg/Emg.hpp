@@ -9,6 +9,7 @@
 #include <Fw/Cmd/CmdArgBuffer.hpp>
 #include <Fw/Com/ComBuffer.hpp>
 #include <Fw/Com/ComPacket.hpp>
+#include <Fw/Log/LogBuffer.hpp>
 #include <Fw/Types/Assert.hpp>
 #include <Fw/Types/MemAllocator.hpp>
 #include <Os/Mutex.hpp>
@@ -97,6 +98,12 @@ class Emg final : public EmgComponentBase {
     //! For a test that needs a channel to move on, or a repeating event to repeat, before it looks. Not a check.
     void wait(U32 durationMs);
 
+    //! End the run after the test that is calling this finishes
+    //!
+    //! For a test whose setup failed, so the tests after it would only add noise. It does the same as the STOP
+    //! command and reports StopRequested. The calling test still runs to its end and is counted as usual.
+    void stop();
+
     //! Add errors the test counted itself, for a failure its own code found
     //!
     //! Counted in the EXTERNAL category, and the test fails if the count is above 0.
@@ -120,6 +127,18 @@ class Emg final : public EmgComponentBase {
                      U32 timeoutMs,
                      U32 line  //!< source line of the check, for CheckFailed
     );
+
+    //! Wait for an event whose leading arguments equal the ones given
+    //!
+    //! The arguments are serialized the way the event's own code serializes them, so pass each as the type the event
+    //! declares: a U8 argument must be a U8, not an int. Arguments after the ones given are not compared. A string
+    //! argument is its length and then its characters, as Fw::LogStringArg serializes.
+    template <typename... Args>
+    bool verifyEventArgs(FwEventIdType id, U32 timeoutMs, U32 line, const Args&... args) {
+        Fw::LogBuffer buffer;
+        const bool packed = this->packEventArgs(buffer, args...);
+        return this->verifyEventPacked(id, buffer, packed, timeoutMs, line);
+    }
 
     //! Check that no event with the given id is seen within timeoutMs
     //! \return true if none was seen
@@ -187,6 +206,13 @@ class Emg final : public EmgComponentBase {
     bool verifyTlmNear(FwChanIdType id, T expected, T tolerance, U32 timeoutMs, U32 line) {
         EmgTlmNear<T> match = {expected, tolerance};
         return this->verifyTlmMatching<T, EmgTlmNear<T>>(id, match, timeoutMs, line);
+    }
+
+    //! As above with the default tolerance, `EmgCfg::DEFAULT_FLOAT_TOLERANCE`
+    template <typename T>
+    bool verifyTlmNear(FwChanIdType id, T expected, U32 timeoutMs, U32 line) {
+        return this->verifyTlmNear<T>(id, expected, static_cast<T>(Svc::EmgCfg::DEFAULT_FLOAT_TOLERANCE), timeoutMs,
+                                      line);
     }
 
     //! Read the current value of channel id without waiting
@@ -268,6 +294,23 @@ class Emg final : public EmgComponentBase {
     //! the configured period
     //! \return true if the event with the given id and arguments was found before the timeout
     bool waitForEvent(FwEventIdType id, const U8* expected, FwSizeType expectedSize, U32 timeoutMs);
+
+    //! Serialize each event argument in turn into buffer; false if one does not fit
+    bool packEventArgs(Fw::LogBuffer& buffer) {
+        static_cast<void>(buffer);
+        return true;
+    }
+
+    template <typename First, typename... Rest>
+    bool packEventArgs(Fw::LogBuffer& buffer, const First& first, const Rest&... rest) {
+        if (buffer.serializeFrom(first) != Fw::FW_SERIALIZE_OK) {
+            return false;
+        }
+        return this->packEventArgs(buffer, rest...);
+    }
+
+    //! The non-template half of verifyEventArgs
+    bool verifyEventPacked(FwEventIdType id, Fw::LogBuffer& arguments, bool packed, U32 timeoutMs, U32 line);
 
     //! Serialize each argument in turn into buffer; false if one does not fit
     bool packArgs(Fw::CmdArgBuffer& buffer) {
@@ -364,6 +407,9 @@ class Emg final : public EmgComponentBase {
     //! Do one step of the runner: count a wait down, or run one test
     void stepRunner();
 
+    //! Tests that have failed in the run so far, to tell whether the test just run failed
+    U32 testsFailedSoFar();
+
     //! Run the test the runner chose and account for its result
     void runChosenTest(const EmgNext& chosen);
 
@@ -400,12 +446,33 @@ class Emg final : public EmgComponentBase {
     EmgControlFile m_controlFile;     //!< the plan
     EmgRunner m_runner;               //!< chooses tests and loads suites; does nothing until configureRunner()
     U32 m_waitTicks;                  //!< ticks left in the wait between tests
+    char m_suiteName[Svc::EmgCfg::MAX_SUITE_NAME_LEN];  //!< suite reported as started, so SuiteStarted is sent once
+    U32 m_suiteTestsRun;              //!< tests of the current suite that have run in this run
+    U32 m_suiteTestsFailed;           //!< of those, tests that failed
     bool m_resetAccounted;            //!< whether a reset has already been accounted for this boot
     bool m_autoStartTried;            //!< whether auto-start has already made its one attempt this boot
+    bool m_keepHistoryOnce;           //!< FATALs saved before a reset were put in the history; keep them for the first test
     Os::Mutex m_stopLock;             //!< Guards m_stopRequested, which STOP sets from the caller's thread
     bool m_stopRequested;             //!< STOP was received and the run has not ended
 };
 
 }  // namespace Svc
+
+//! Checks that capture the source line, so a failure reports where it was
+//!
+//! EMG_EXPECT_TRUE(emg, x) is emg.expectTrue(x, __LINE__), and the others follow. They are macros only for the line
+//! number; each expands to one ordinary call.
+#define EMG_EXPECT_TRUE(emg, condition) ((emg).expectTrue((condition), static_cast<U32>(__LINE__)))
+#define EMG_EXPECT_FALSE(emg, condition) ((emg).expectFalse((condition), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_EVENT(emg, id, timeoutMs) \
+    ((emg).verifyEvent((id), nullptr, 0, (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_EVENT_ARGS(emg, id, timeoutMs, ...) \
+    ((emg).verifyEventArgs((id), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
+#define EMG_VERIFY_EVENT_ABSENT(emg, id, timeoutMs) \
+    ((emg).verifyEventAbsent((id), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_TLM(emg, type, id, value, timeoutMs) \
+    ((emg).template verifyTlm<type>((id), (value), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_SEND_CMD(emg, opcode, expected, timeoutMs, ...) \
+    ((emg).sendCmd((opcode), (expected), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
 
 #endif

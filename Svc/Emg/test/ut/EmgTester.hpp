@@ -46,7 +46,20 @@ class RecoverableAllocator : public Fw::MemAllocator {
     alignas(std::max_align_t) U8 m_storage[SIZE];
 };
 
+//! The random-scenario rules read and drive the tester's internals, as the tester does for the component
+class EmgRule;
+class StartRule;
+class TickRule;
+class StopRule;
+class StartPointRule;
+
 class EmgTester : public EmgGTestBase {
+    friend class EmgRule;
+    friend class StartRule;
+    friend class TickRule;
+    friend class StopRule;
+    friend class StartPointRule;
+
   public:
     static constexpr FwSizeType TEST_INSTANCE_QUEUE_DEPTH = 10;
     static constexpr FwEnumStoreType TEST_MEM_ID = 7;
@@ -101,6 +114,27 @@ class EmgTester : public EmgGTestBase {
     void waitZeroReturnsAtOnce();
     void addErrorsFailsTheTest();
     void addErrorsSaturates();
+    void stopFromATest();
+    void typedEventArgs();
+    void typedEventArgsMismatch();
+    void typedEventArgsTooLarge();
+    void typedEventArgsString();
+    void macrosCaptureLine();
+    void suiteEventsAndTelemetry();
+    void suiteEventsForTwoSuites();
+    void suiteResultCountsFailures();
+    void historyAddSynthetic();
+    void historySyntheticClearsWhenFull();
+    void fatalsPutBackInHistory();
+    void fatalsKeptForFirstTestOnly();
+    void noFatalsMeansNoKeep();
+    void telemetrySamplesClearedAfterTest();
+
+    //! The component's runner state, for the model to compare against
+    Emg_RunnerState runnerState() const { return this->component.m_runnerState; }
+
+    //! Random user actions against a model of the runner, for at most maxSteps steps
+    void randomScenario(U32 maxSteps);
 
     // ----------------------------------------------------------------------
     // Telemetry
@@ -120,6 +154,7 @@ class EmgTester : public EmgGTestBase {
     void verifyTlmMasked();
     void verifyTlmNear();
     void verifyTlmNearRejectsNan();
+    void verifyTlmNearDefaultTolerance();
     void getTlmReads();
     void getTlmFails();
     void tlmSeenFindsEarlierValue();

@@ -18,6 +18,20 @@
 namespace Svc {
 
 namespace {
+constexpr FwOpcodeType TEST_OPCODE = 0x55;
+constexpr U32 ANSWER_WAIT_MS = 2000;
+//! Ticks to get through the wait between two tests, with room to spare
+constexpr U32 TICKS_PER_TEST = static_cast<U32>(Svc::EmgCfg::WAIT_BETWEEN_TESTS_SEC) + 3U;
+
+//! Serialize a value the way telemetry does, to compare with and to feed tlmGet
+template <typename T>
+FwSizeType serialize(T value, U8* bytes) {
+    Fw::TlmBuffer buffer;
+    FW_ASSERT(buffer.serializeFrom(value) == Fw::FW_SERIALIZE_OK);
+    (void)::memcpy(bytes, buffer.getBuffAddr(), static_cast<size_t>(buffer.getSize()));
+    return static_cast<FwSizeType>(buffer.getSize());
+}
+
 constexpr FwIndexType INSTANCE = 0;
 constexpr U32 CMD_SEQ = 0;
 constexpr U32 NO_WAIT_MS = 0;
@@ -92,6 +106,8 @@ EmgTester::EmgTester()
 
 EmgTester::~EmgTester() {
     this->component.cleanup();
+    // Frees the queue init() created; without it every test leaks one
+    this->component.deinit();
 }
 
 void EmgTester::configureFresh() {
@@ -568,6 +584,245 @@ void EmgTester::telemetryWritten() {
 }
 
 // ----------------------------------------------------------------------
+// Behavior the plan called for and the first build left out
+// ----------------------------------------------------------------------
+
+void EmgTester::stopFromATest() {
+    this->configureFresh();
+    this->clearHistory();
+    ASSERT_FALSE(this->component.m_stopRequested);
+    this->component.stop();
+    ASSERT_TRUE(this->component.m_stopRequested);
+    ASSERT_EVENTS_StopRequested_SIZE(1);
+    ASSERT_EVENTS_StopRequested(0, Emg_RunnerState::IDLE);
+    // It has the same effect as the STOP command: a run that begins afterwards is cleared of it first
+    this->configureRunnerWith("fixtureA all\n");
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_FALSE(this->component.m_stopRequested);
+}
+
+void EmgTester::typedEventArgs() {
+    this->configureFresh();
+    this->clearHistory();
+    // An event whose arguments are a U32, a U8 and an F32, serialized the way an event's own code does it
+    Fw::LogBuffer args;
+    const U32 a = 0x01020304U;
+    const U8 b = 0x7F;
+    const F32 c = 1.5F;
+    ASSERT_EQ(Fw::FW_SERIALIZE_OK, args.serializeFrom(a));
+    ASSERT_EQ(Fw::FW_SERIALIZE_OK, args.serializeFrom(b));
+    ASSERT_EQ(Fw::FW_SERIALIZE_OK, args.serializeFrom(c));
+    this->sendEvent(0x30, args.getBuffAddr(), static_cast<FwSizeType>(args.getSize()));
+    ASSERT_TRUE(this->component.verifyEventArgs(0x30, NO_WAIT_MS, 50U, a, b, c));
+    // The leading arguments alone are enough
+    ASSERT_TRUE(this->component.verifyEventArgs(0x30, NO_WAIT_MS, 51U, a, b));
+    ASSERT_TRUE(this->component.verifyEventArgs(0x30, NO_WAIT_MS, 52U, a));
+    // No arguments matches any event with that id
+    ASSERT_TRUE(this->component.verifyEventArgs(0x30, NO_WAIT_MS, 53U));
+    ASSERT_EVENTS_SIZE(0);
+}
+
+void EmgTester::typedEventArgsMismatch() {
+    this->configureFresh();
+    this->clearHistory();
+    Fw::LogBuffer args;
+    const U32 a = 7U;
+    ASSERT_EQ(Fw::FW_SERIALIZE_OK, args.serializeFrom(a));
+    this->sendEvent(0x30, args.getBuffAddr(), static_cast<FwSizeType>(args.getSize()));
+    ASSERT_FALSE(this->component.verifyEventArgs(0x30, NO_WAIT_MS, 54U, static_cast<U32>(8)));
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::EVENT, 0x30U, 54U);
+    // The wrong type is a different byte layout, so it does not match either: a U8 is one byte, not four
+    ASSERT_FALSE(this->component.verifyEventArgs(0x30, NO_WAIT_MS, 55U, static_cast<U8>(7)));
+}
+
+void EmgTester::typedEventArgsTooLarge() {
+    this->configureFresh();
+    this->clearHistory();
+    Fw::LogStringArg text("0123456789012345678901234567890123456789");
+    // More arguments than an event can carry cannot match anything, and the check fails at once
+    ASSERT_FALSE(this->component.verifyEventArgs(0x30, SHORT_WAIT_MS, 56U, text, text, text, text, text, text, text,
+                                                 text, text, text, text, text, text, text));
+    ASSERT_EVENTS_CheckFailed_SIZE(1);
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::EVENT, 0x30U, 56U);
+}
+
+void EmgTester::typedEventArgsString() {
+    this->configureFresh();
+    this->clearHistory();
+    Fw::LogStringArg text("hello");
+    Fw::LogBuffer args;
+    ASSERT_EQ(Fw::FW_SERIALIZE_OK, args.serializeFrom(text));
+    this->sendEvent(0x31, args.getBuffAddr(), static_cast<FwSizeType>(args.getSize()));
+    ASSERT_TRUE(this->component.verifyEventArgs(0x31, NO_WAIT_MS, 57U, text));
+    Fw::LogStringArg other("world");
+    ASSERT_FALSE(this->component.verifyEventArgs(0x31, NO_WAIT_MS, 58U, other));
+}
+
+void EmgTester::macrosCaptureLine() {
+    this->configureFresh();
+    this->clearHistory();
+    const U32 here = static_cast<U32>(__LINE__) + 1U;
+    EMG_EXPECT_TRUE(this->component, false);
+    ASSERT_EVENTS_CheckFailed_SIZE(1);
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::EXPECT, 0U, here);
+    EMG_EXPECT_FALSE(this->component, false);
+    EMG_EXPECT_TRUE(this->component, true);
+    this->sendEvent(0x32, nullptr, 0);
+    ASSERT_TRUE(EMG_VERIFY_EVENT(this->component, 0x32, NO_WAIT_MS));
+    // The event has no arguments, so one that expects a byte does not match
+    ASSERT_FALSE(EMG_VERIFY_EVENT_ARGS(this->component, 0x32, NO_WAIT_MS, static_cast<U8>(0)));
+    ASSERT_TRUE(EMG_VERIFY_EVENT_ABSENT(this->component, 0x33, NO_WAIT_MS));
+    ASSERT_FALSE(EMG_VERIFY_EVENT(this->component, 0x34, NO_WAIT_MS));
+    this->m_cmd.answerNow = true;
+    this->m_cmd.answer = Fw::CmdResponse::OK;
+    ASSERT_TRUE(EMG_SEND_CMD(this->component, TEST_OPCODE, Fw::CmdResponse::OK, ANSWER_WAIT_MS, static_cast<U32>(1)));
+    U8 bytes[8];
+    const FwSizeType size = serialize<U32>(5U, bytes);
+    this->setChannel(0x40, bytes, size);
+    ASSERT_TRUE(EMG_VERIFY_TLM(this->component, U32, 0x40, 5U, NO_WAIT_MS));
+}
+
+void EmgTester::suiteEventsAndTelemetry() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 1-2\n");
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    // The suite is announced once, as it is loaded, with how many tests it registers (not how many were chosen)
+    ASSERT_EVENTS_SuiteStarted_SIZE(1);
+    ASSERT_EVENTS_SuiteStarted(0, "fixtureA", 1U, 3U);
+    // And reported when its last chosen test finishes
+    ASSERT_EVENTS_SuiteResult_SIZE(1);
+    ASSERT_EVENTS_SuiteResult(0, "fixtureA", 2U, 0U);
+    ASSERT_TLM_CurrentSuite_SIZE(1);
+    ASSERT_TLM_CurrentSuite(0, "fixtureA");
+}
+
+void EmgTester::suiteEventsForTwoSuites() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\nfixtureB 2\n");
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 3U * TICKS_PER_TEST));
+    ASSERT_EVENTS_SuiteStarted_SIZE(2);
+    ASSERT_EVENTS_SuiteStarted(0, "fixtureA", 1U, 3U);
+    ASSERT_EVENTS_SuiteStarted(1, "fixtureB", 2U, 3U);
+    ASSERT_EVENTS_SuiteResult_SIZE(2);
+    ASSERT_EVENTS_SuiteResult(0, "fixtureA", 1U, 0U);
+    ASSERT_EVENTS_SuiteResult(1, "fixtureB", 1U, 0U);
+    ASSERT_TLM_CurrentSuite_SIZE(2);
+}
+
+void EmgTester::suiteResultCountsFailures() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA all\n");
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 3U * TICKS_PER_TEST));
+    // Test 3 of the fixture fails one check, so one of the three tests failed
+    ASSERT_EVENTS_SuiteResult_SIZE(1);
+    ASSERT_EVENTS_SuiteResult(0, "fixtureA", 3U, 1U);
+}
+
+void EmgTester::historyAddSynthetic() {
+    EmgEventHistory history;
+    FwSizeType cleared = 9;
+    ASSERT_EQ(EmgEventAddResult::RECORDED, history.addSynthetic(0xF1, Fw::Time(TimeBase::TB_NONE, 0, 3, 4), cleared));
+    ASSERT_EQ(0U, cleared);
+    ASSERT_EQ(1U, history.count());
+    ASSERT_EQ(1U, history.countById(0xF1));
+    // It has no arguments, so it matches an id-only check and not one that expects arguments
+    ASSERT_TRUE(history.find(0xF1, nullptr, 0));
+    const U8 expected[] = {1};
+    ASSERT_FALSE(history.find(0xF1, expected, sizeof(expected)));
+    ASSERT_EQ(1U, history.totalAdded());
+}
+
+void EmgTester::historySyntheticClearsWhenFull() {
+    EmgEventHistory history;
+    Fw::ComBuffer packet;
+    FwSizeType cleared = 0;
+    const FwSizeType capacity = static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS);
+    makePacket(packet, 0x10, nullptr, 0);
+    for (FwSizeType i = 0; i < capacity; i++) {
+        ASSERT_EQ(EmgEventAddResult::RECORDED, history.add(packet.getBuffAddr(), packet.getSize(), cleared));
+    }
+    ASSERT_EQ(EmgEventAddResult::RECORDED_CLEARED, history.addSynthetic(0xF2, Fw::Time(), cleared));
+    ASSERT_EQ(capacity, cleared);
+    ASSERT_EQ(1U, history.count());
+    ASSERT_EQ(1U, history.countById(0xF2));
+}
+
+void EmgTester::fatalsPutBackInHistory() {
+    this->allocator.m_reportRecoverable = true;
+    this->configureFresh();
+    this->invoke_to_fatalIn(0, 0xD1U);
+    this->invoke_to_fatalIn(0, 0xD2U);
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    // Reported as events and also in the history, so a test can verify a FATAL that came before the reset
+    ASSERT_EVENTS_SavedFatal_SIZE(2);
+    ASSERT_EQ(1U, this->component.countEvents(0xD1U));
+    ASSERT_EQ(1U, this->component.countEvents(0xD2U));
+    ASSERT_TRUE(this->component.verifyEvent(0xD1U, nullptr, 0, NO_WAIT_MS, 59U));
+    ASSERT_TRUE(this->component.verifyEvent(0xD2U, nullptr, 0, NO_WAIT_MS, 60U));
+}
+
+void EmgTester::fatalsKeptForFirstTestOnly() {
+    this->allocator.m_reportRecoverable = true;
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 1-2\n");
+    this->invoke_to_fatalIn(0, 0xD3U);
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 1-2\n");
+    ASSERT_EQ(1U, this->component.countEvents(0xD3U));
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    // Starting a run does not clear them, and the first test still sees them
+    ASSERT_EQ(1U, this->component.countEvents(0xD3U));
+    this->tick();
+    // After the first test the history is cleared as always, so the second test does not
+    ASSERT_EQ(0U, this->component.countEvents(0xD3U));
+    ASSERT_FALSE(this->component.m_keepHistoryOnce);
+}
+
+void EmgTester::noFatalsMeansNoKeep() {
+    this->allocator.m_reportRecoverable = true;
+    this->configureFresh();
+    this->component.cleanup();
+    this->configureFresh();
+    // Nothing was saved, so nothing is kept, and a leftover event from before is cleared as always
+    ASSERT_FALSE(this->component.m_keepHistoryOnce);
+    this->configureRunnerWith("fixtureA 2\n");
+    this->sendEvent(0x35, nullptr, 0);
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    this->tick();
+    ASSERT_EQ(0U, this->component.countEvents(0x35));
+}
+
+void EmgTester::telemetrySamplesClearedAfterTest() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    Fw::Time time;
+    Fw::TlmBuffer buffer;
+    ASSERT_EQ(Fw::FW_SERIALIZE_OK, buffer.serializeFrom(static_cast<U32>(1)));
+    this->invoke_to_tlmTapIn(0, 0x60, time, buffer);
+    ASSERT_TRUE(this->component.verifyTlmSeen<U32>(0x60, 1U, NO_WAIT_MS, 61U));
+    this->tick();  // runs the test; the samples are cleared before and after it
+    ASSERT_FALSE(this->component.verifyTlmSeen<U32>(0x60, 1U, NO_WAIT_MS, 62U));
+}
+
+// ----------------------------------------------------------------------
 // General checks
 // ----------------------------------------------------------------------
 
@@ -645,14 +900,6 @@ void EmgTester::addErrorsSaturates() {
 // ----------------------------------------------------------------------
 
 namespace {
-//! Serialize a value the way telemetry does, to compare with and to feed tlmGet
-template <typename T>
-FwSizeType serialize(T value, U8* bytes) {
-    Fw::TlmBuffer buffer;
-    FW_ASSERT(buffer.serializeFrom(value) == Fw::FW_SERIALIZE_OK);
-    (void)::memcpy(bytes, buffer.getBuffAddr(), static_cast<size_t>(buffer.getSize()));
-    return static_cast<FwSizeType>(buffer.getSize());
-}
 }  // namespace
 
 void EmgTester::tlmHistoryRecords() {
@@ -802,6 +1049,7 @@ void EmgTester::verifyTlmNotConnected() {
     U32 value = 0;
     ASSERT_FALSE(bare.getTlm<U32>(0x40, value, 16U));
     bare.cleanup();
+    bare.deinit();
 }
 
 void EmgTester::verifyTlmArrivesLate() {
@@ -847,6 +1095,21 @@ void EmgTester::verifyTlmNear() {
     this->setChannel(0x42, single, singleSize);
     ASSERT_TRUE(this->component.verifyTlmNear<F32>(0x42, 2.51F, 0.02F, NO_WAIT_MS, 36U));
     ASSERT_FALSE(this->component.verifyTlmNear<F32>(0x42, 2.6F, 0.02F, NO_WAIT_MS, 37U));
+}
+
+void EmgTester::verifyTlmNearDefaultTolerance() {
+    this->configureFresh();
+    this->clearHistory();
+    const F64 tolerance = Svc::EmgCfg::DEFAULT_FLOAT_TOLERANCE;
+    ASSERT_GT(tolerance, 0.0);
+    U8 bytes[8];
+    const FwSizeType size = serialize<F64>(1.0 + (tolerance / 2.0), bytes);
+    this->setChannel(0x40, bytes, size);
+    // Half the default tolerance away matches, and twice the default tolerance away does not
+    ASSERT_TRUE(this->component.verifyTlmNear<F64>(0x40, 1.0, NO_WAIT_MS, 63U));
+    const FwSizeType farSize = serialize<F64>(1.0 + (2.0 * tolerance), bytes);
+    this->setChannel(0x41, bytes, farSize);
+    ASSERT_FALSE(this->component.verifyTlmNear<F64>(0x41, 1.0, NO_WAIT_MS, 64U));
 }
 
 void EmgTester::verifyTlmNearRejectsNan() {
@@ -2090,8 +2353,6 @@ void EmgTester::runnerDirectoryTooLong() {
 // ----------------------------------------------------------------------
 
 namespace {
-constexpr FwOpcodeType TEST_OPCODE = 0x55;
-constexpr U32 ANSWER_WAIT_MS = 2000;
 }  // namespace
 
 void EmgTester::from_resetRequest_handler(FwIndexType portNum) {
@@ -2320,6 +2581,7 @@ void EmgTester::cmdNotConnected() {
     bare.configure(TEST_MEM_ID, bareAllocator);
     ASSERT_FALSE(bare.sendCmd(TEST_OPCODE, Fw::CmdResponse::OK, NO_WAIT_MS, 21U));
     bare.cleanup();
+    bare.deinit();
 }
 
 void EmgTester::cmdTooLarge() {
@@ -2419,8 +2681,6 @@ void EmgTester::cmdCountedInCategory() {
 // ----------------------------------------------------------------------
 
 namespace {
-//! Ticks to get through the wait between two tests, with room to spare
-constexpr U32 TICKS_PER_TEST = static_cast<U32>(Svc::EmgCfg::WAIT_BETWEEN_TESTS_SEC) + 3U;
 }  // namespace
 
 void EmgTester::startRefusedUnconfigured() {
@@ -2970,6 +3230,7 @@ void EmgTester::requestResetNotConnected() {
     ASSERT_EQ(1U, state.checksExecuted[Emg_CheckCategory::RESET]);
     ASSERT_EQ(1U, state.checksFailed[Emg_CheckCategory::RESET]);
     bare.cleanup();
+    bare.deinit();
 }
 
 void EmgTester::requestResetThenResume() {
@@ -3351,6 +3612,7 @@ void EmgTester::unconnectedForwardsAreHarmless() {
     ASSERT_EQ(static_cast<FwEventIdType>(0), this->m_fatalId);
     ASSERT_EQ(static_cast<FwChanIdType>(0), this->m_tlmId);
     bare.cleanup();
+    bare.deinit();
 }
 
 // ----------------------------------------------------------------------

@@ -42,6 +42,21 @@ EmgEventAddResult EmgEventHistory::add(const U8* data, FwSizeType size, FwSizeTy
                                   ? argSize
                                   : static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENT_ARG_BYTES);
 
+    return this->store(packet.getId(), packet.getTimeTag(), args.getBuffAddr(), stored, argSize, cleared);
+}
+
+EmgEventAddResult EmgEventHistory::addSynthetic(FwEventIdType id, const Fw::Time& time, FwSizeType& cleared) {
+    cleared = 0;
+    return this->store(id, time, nullptr, 0, 0, cleared);
+}
+
+EmgEventAddResult EmgEventHistory::store(FwEventIdType id,
+                                         const Fw::Time& time,
+                                         const U8* args,
+                                         FwSizeType stored,
+                                         FwSizeType argSizeInPacket,
+                                         FwSizeType& cleared) {
+    FW_ASSERT((args != nullptr) || (stored == 0));
     Os::ScopeLock lock(this->m_lock);
     // The count bounds every access below, and memory can change after construction
     FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS), static_cast<FwAssertArgType>(this->m_count));
@@ -54,13 +69,13 @@ EmgEventAddResult EmgEventHistory::add(const U8* data, FwSizeType size, FwSizeTy
     }
     FW_ASSERT(this->m_count < static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS), static_cast<FwAssertArgType>(this->m_count));
     Entry& entry = this->m_entries[this->m_count];
-    entry.id = packet.getId();
-    entry.time = packet.getTimeTag();
+    entry.id = id;
+    entry.time = time;
     entry.argSize = stored;
-    entry.argSizeInPacket = argSize;
+    entry.argSizeInPacket = argSizeInPacket;
     if (stored > 0) {
         FW_ASSERT(stored <= sizeof(entry.args), static_cast<FwAssertArgType>(stored));
-        (void)::memcpy(entry.args, args.getBuffAddr(), static_cast<size_t>(stored));
+        (void)::memcpy(entry.args, args, static_cast<size_t>(stored));
     }
     this->m_count++;
     this->m_totalAdded++;

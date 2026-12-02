@@ -136,6 +136,20 @@ module Svc {
             testNum: U32    @< test number the run starts at; 0 means the first test of the suite
         ) severity activity high id 0x00 format "EMG run started at suite line {} test {}"
 
+        @ A suite was loaded and its tests are about to run
+        event SuiteStarted(
+            name: string size 64  @< suite name
+            suiteLine: U32        @< control file line of the suite
+            numTests: U32         @< tests the suite registers
+        ) severity activity high id 0x1A format "EMG suite {} (line {}) loaded with {} tests"
+
+        @ A suite's last test finished and it was unloaded
+        event SuiteResult(
+            name: string size 64  @< suite name
+            tests: U32            @< tests of the suite that ran in this run
+            failed: U32           @< of those, tests that failed
+        ) severity activity high id 0x1B format "EMG suite {} finished: {} tests run, {} failed"
+
         @ A test started
         event TestStarted(
             suiteLine: U32  @< control file line of the suite
@@ -282,6 +296,9 @@ module Svc {
 
         @ Runner state
         telemetry State: RunnerState id 0x00 update on change
+
+        @ Name of the suite being run
+        telemetry CurrentSuite: string size 64 id 0x09 update on change
 
         @ Control file line of the current or next suite
         telemetry CurrentSuiteLine: U32 id 0x01 update on change
