@@ -400,7 +400,7 @@ Not provided in this version:
 - Reset and resume. The `emg-test` deployment maps EMG's state to a file and connects `resetRequest` to a demo component
   that ends the process; `run-reset-native.sh` starts it again. On macOS, a suite whose second test requests a reset
   resumes at the third, reports `ResumedAfterReset` as expected, and finishes with no error. The same passes on Linux
-  aarch64 (GCC, Docker). Not run on x86_64.
+  aarch64 and x86_64 (GCC, Docker).
 - The VxWorks calls (section 5) have not been compiled. They were checked by reading against calls in earlier VxWorks
   flight code that does the same: open, `loadModule` with all symbols, close, `unldByNameAndPath`, and
   `symFindByNameAndType` on the system symbol table for a text symbol. Their arguments, types and error tests agree.
