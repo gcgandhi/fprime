@@ -392,8 +392,12 @@ Not provided in this version:
 - Console output. The run log is a file (section 7).
 - What resets the system. `resetRequest` is a port that a deployment connects to the platform's reset.
 - Loading a relocatable `.o` through the POSIX loader; suites there are shared objects.
-- The unit tests have been run on macOS only. The integration tests have been run on macOS and on Linux (aarch64, in
-  Docker): the Linux run loads `demoSuite.so` with `dlopen`, which checks the `.so` path and the `-rdynamic` link flag
-  end to end. Linux on x86_64 has not been run, and the unit tests have not been run on Linux.
+- Verification so far. The unit tests (292, one skipped on each platform) pass on macOS (Clang) and on Linux aarch64
+  (GCC, in Docker). Linux GCC runs the log write-failure test, which writes to `/dev/full`; macOS skips it. The
+  control file test for an unreadable file skips when run as root, as in Docker. The integration tests (9) pass on
+  macOS and on Linux aarch64, where `demoSuite.so` is loaded with `dlopen` and the demo's data products and run log
+  are checked end to end. Linux x86_64 has not been run for the data product and run log work.
 - The VxWorks calls (section 5) have not been compiled.
-- Branch coverage is below the 95% target (see the verification notes in the session log).
+- Coverage. Lines are 97.6% and functions 98.3% on Linux GCC, and branches are 87.6%, below the 95% target. Clang on
+  macOS counts branches differently and reports 54.9%, so the figure to use is GCC's. The branches not taken have not
+  been itemised.

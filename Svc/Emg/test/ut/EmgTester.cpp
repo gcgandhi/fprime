@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cinttypes>
+#include <config/DpCfg.hpp>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -194,8 +195,11 @@ void EmgTester::writeProduct(const char* subdirectory,
     container.serializeHeader();
     container.updateDataHash();
 
-    ::snprintf(file.path, sizeof(file.path), "%s/Dp_%08" PRI_FwDpIdType "_%08u_%08u.fdp", directory, id, seconds,
-               microseconds);
+    // The name is made by the format DpWriter uses, so a test file is named as a real product is
+    const int pathLength =
+        ::snprintf(file.path, sizeof(file.path), DP_FILENAME_FORMAT, directory, id, seconds, microseconds);
+    // A path that did not fit would be cut short and name another file
+    FW_ASSERT((pathLength > 0) && (static_cast<FwSizeType>(pathLength) < sizeof(file.path)), pathLength);
     FILE* out = ::fopen(file.path, "wb");
     FW_ASSERT(out != nullptr);
     FW_ASSERT(::fwrite(memory, 1, static_cast<size_t>(packetSize), out) == static_cast<size_t>(packetSize));
