@@ -26,6 +26,36 @@
 #include <Svc/Emg/EmgTlmMatch.hpp>
 #include <Svc/Emg/EmgWait.hpp>
 
+// ----------------------------------------------------------------------
+// Macros for tests
+//
+// Each expands to one call of an Emg member with __LINE__ filled in. They are macros only for the line number,
+// and name Emg members, which are resolved where the macro is used, so they can come before the class.
+// ----------------------------------------------------------------------
+
+//! Checks that capture the source line, so a failure reports where it was
+//!
+//! EMG_EXPECT_TRUE(emg, x) is emg.expectTrue(x, __LINE__), and the others follow. They are macros only for the line
+//! number; each expands to one ordinary call.
+#define EMG_EXPECT_TRUE(emg, condition) ((emg).expectTrue((condition), static_cast<U32>(__LINE__)))
+#define EMG_EXPECT_FALSE(emg, condition) ((emg).expectFalse((condition), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_EVENT(emg, id, timeoutMs) \
+    ((emg).verifyEvent((id), nullptr, 0, (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_EVENT_ARGS(emg, id, timeoutMs, ...) \
+    ((emg).verifyEventArgs((id), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
+#define EMG_VERIFY_EVENT_ABSENT(emg, id, timeoutMs) \
+    ((emg).verifyEventAbsent((id), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_TLM(emg, type, id, value, timeoutMs) \
+    ((emg).template verifyTlm<type>((id), (value), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_DP_EXISTS(emg, id, notBefore, timeoutMs) \
+    ((emg).verifyDpExists((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_DP_ABSENT(emg, id, notBefore, timeoutMs) \
+    ((emg).verifyDpAbsent((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_DP_EXPECT(emg, type, value) ((emg).template dpExpect<type>((value), static_cast<U32>(__LINE__)))
+#define EMG_DP_END(emg) ((emg).dpEnd(static_cast<U32>(__LINE__)))
+#define EMG_SEND_CMD(emg, opcode, expected, timeoutMs, ...) \
+    ((emg).sendCmd((opcode), (expected), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
+
 namespace Svc {
 
 class Emg final : public EmgComponentBase {
@@ -605,28 +635,5 @@ template <>
 EmgDpStatus Emg::dpRead<F64>(F64& value);
 
 }  // namespace Svc
-
-//! Checks that capture the source line, so a failure reports where it was
-//!
-//! EMG_EXPECT_TRUE(emg, x) is emg.expectTrue(x, __LINE__), and the others follow. They are macros only for the line
-//! number; each expands to one ordinary call.
-#define EMG_EXPECT_TRUE(emg, condition) ((emg).expectTrue((condition), static_cast<U32>(__LINE__)))
-#define EMG_EXPECT_FALSE(emg, condition) ((emg).expectFalse((condition), static_cast<U32>(__LINE__)))
-#define EMG_VERIFY_EVENT(emg, id, timeoutMs) \
-    ((emg).verifyEvent((id), nullptr, 0, (timeoutMs), static_cast<U32>(__LINE__)))
-#define EMG_VERIFY_EVENT_ARGS(emg, id, timeoutMs, ...) \
-    ((emg).verifyEventArgs((id), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
-#define EMG_VERIFY_EVENT_ABSENT(emg, id, timeoutMs) \
-    ((emg).verifyEventAbsent((id), (timeoutMs), static_cast<U32>(__LINE__)))
-#define EMG_VERIFY_TLM(emg, type, id, value, timeoutMs) \
-    ((emg).template verifyTlm<type>((id), (value), (timeoutMs), static_cast<U32>(__LINE__)))
-#define EMG_VERIFY_DP_EXISTS(emg, id, notBefore, timeoutMs) \
-    ((emg).verifyDpExists((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
-#define EMG_VERIFY_DP_ABSENT(emg, id, notBefore, timeoutMs) \
-    ((emg).verifyDpAbsent((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
-#define EMG_DP_EXPECT(emg, type, value) ((emg).template dpExpect<type>((value), static_cast<U32>(__LINE__)))
-#define EMG_DP_END(emg) ((emg).dpEnd(static_cast<U32>(__LINE__)))
-#define EMG_SEND_CMD(emg, opcode, expected, timeoutMs, ...) \
-    ((emg).sendCmd((opcode), (expected), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
 
 #endif
