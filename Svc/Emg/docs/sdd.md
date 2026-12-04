@@ -19,6 +19,9 @@ Behavior that affects users:
   is not available. Events filtered by EventManager are not visible to EMG.
 - Telemetry is read with `Fw.TlmGet`, which returns the current value of a channel. An optional tap on `tlmTapIn`
   also records every value sent, so a test can check that a value was ever seen.
+- A test can check the data products a deployment writes, by reading the product files in the data product
+  directory (section 6). It does not ask `Svc::DpCatalog`, which has no interface to query.
+- A run can leave a plain text log file (section 7).
 - The component never delays. Only test code blocks, and only EMG's own thread.
 - A suite runs in the same process and with the same privileges as EMG. The suite directory must be protected as
   flight software is.
@@ -46,7 +49,7 @@ Behavior that affects users:
 | REQ-EMG-017 | The `START` command shall begin a run from the persisted start point, and shall be ignored with `CommandIgnored` unless the runner is idle or finished. | Unit Test, Integration Test | Start.StartRefusedUnconfigured, Start.StartRefusedWhileRunning, Run.RunWholeSuite, Run.RunAgainAfterFinishing |
 | REQ-EMG-018 | The `STOP` command, and a test's call to `stop()`, shall end the run after the test in progress finishes, and shall take effect while a test is running. Each shall emit `StopRequested`. | Unit Test, Integration Test | Commands.StopAccepted, Run.RunStopBetweenTests, Run.RunStopDuringTest, Run.RunStopBeforeTick, Audit.StopFromATest |
 | REQ-EMG-019 | The `SET_START_POINT` command shall set the suite line and test number the next run starts at, treating zero as 1, and emit `StartPointSet` with the values in effect. | Unit Test | Commands.SetStartPoint, Commands.SetStartPointZeroIsOne, Commands.SetStartPointAcceptedWhenFinished, Commands.SetStartPointRefusedWhileRunning, Run.RunFromStartPoint |
-| REQ-EMG-020 | The `SET_AUTO_START` command shall set whether `Svc::Emg` starts a run by itself when the control file exists, and `SET_VERBOSITY` shall store a verbosity level of 0 to 2, refusing a higher one. They shall emit `AutoStartSet` and `VerbositySet`. | Unit Test | Commands.SetAutoStart, Commands.SetAutoStartInvalid, Commands.SetVerbosity, Commands.SetVerbosityInvalid, Run.RunAutoStart* |
+| REQ-EMG-020 | The `SET_AUTO_START` command shall set whether `Svc::Emg` starts a run by itself when the control file exists, and `SET_VERBOSITY` shall store a verbosity level of 0 to 2, which sets how much the run log holds (REQ-EMG-040), refusing a higher one. They shall emit `AutoStartSet` and `VerbositySet`. | Unit Test | Commands.SetAutoStart, Commands.SetAutoStartInvalid, Commands.SetVerbosity, Commands.SetVerbosityInvalid, Run.RunAutoStart* |
 | REQ-EMG-021 | `Svc::Emg` shall let a test declare that a reset is expected, shall persist the declaration, and shall on the next start detect a reset, emitting `ResumedAfterReset` with whether it was expected. An unexpected reset shall add an error to the run and emit `UnexpectedReset`. | Unit Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunNoResetWhenNothingWasRunning, Run.RunResetExpectedClearedAtRunEnd, Run.SetResetExpectedPersists |
 | REQ-EMG-022 | After a reset, `Svc::Emg` shall resume the run at the persisted next test, and shall retain the persisted per-category error counts. | Unit Test | Run.RunResumesAfterResetExpected, Run.RunResumesAfterResetUnexpected, Run.RunPositionSavedBeforeTest, Runner.RunnerResumesFromPosition, ResetRequest.RequestResetThenResume |
 | REQ-EMG-023 | `Svc::Emg` shall let a test request a reset through `resetRequest`, and shall emit `ResetNotConnected` if the port is not connected. | Unit Test | ResetRequest.* |
@@ -62,6 +65,15 @@ Behavior that affects users:
 | REQ-EMG-033 | `Svc::Emg` shall provide a VxWorks `EmgSuiteLoader` that loads `<directory>/<suite>.o` with the VxWorks module loader, closes the file whether or not it loaded, finds functions in the system symbol table, and unloads a module by the name of its object file and its directory. | Unit Test | VxWorksLoader.VxLoadsAndUnloads, VxWorksLoader.VxLoadSequence, VxWorksLoader.VxNamesAndPaths, VxWorksLoader.VxOpenFails, VxWorksLoader.VxLoadModuleFails, VxWorksLoader.VxLookupFindsAndMisses, VxWorksLoader.VxWorksWithRunner |
 | REQ-EMG-034 | The VxWorks loader shall refuse a directory or suite name that does not fit, a suite whose file is missing, and a load when every slot is in use, without opening anything it cannot also release. It shall free a suite's slot when it unloads it even if VxWorks refuses, counting the refusal, and shall unload any suite still loaded when it is destroyed. A handle that is not one of its own shall be refused with an assert. | Unit Test | VxWorksLoader.VxNamesTooLong, VxWorksLoader.VxMissingFile, VxWorksLoader.VxSlotsFillAndFree, VxWorksLoader.VxUnloadFailureCounted, VxWorksLoader.VxUnloadWhenNotLoaded, VxWorksLoader.VxDestructorUnloads, VxWorksLoaderDeathTest.VxHandleFromElsewhereIsCaught |
 | REQ-EMG-035 | `Svc::Emg` shall let a test check a condition it worked out itself, wait without checking anything, and count failures its own code found, with the count held at the largest value rather than wrapped. | Unit Test | General.ExpectTruePasses, General.ExpectTrueFails, General.ExpectFalseBothWays, General.WaitTakesTime, General.WaitZeroReturnsAtOnce, General.AddErrorsFailsTheTest, General.AddErrorsSaturates |
+| REQ-EMG-036 | `Svc::Emg` shall find a data product by id in a directory given to `configureDataProducts()`, by the product file names alone, choosing the newest whose time is at or after a time the test gives. It shall examine at most `EmgCfg::MAX_DP_FILES_SCANNED` entries, and shall report a directory with more than that, a directory it cannot read, and a path that does not fit, instead of choosing a product. | Unit Test | DataProduct.DpFindNewest, DataProduct.DpFindRespectsNotBefore, DataProduct.DpFindIgnoresOtherIdsAndNames, DataProduct.DpFindEmptyAndMissingDirectory, DataProduct.DpFindTooManyFiles, DataProduct.DpFindNameParsing, DataProduct.DpFindPathTooLong, DataProductApi.DpApiConfigureTooLong, DataProductApi.DpApiDirectoryUnreadable |
+| REQ-EMG-037 | `Svc::Emg` shall open a product only if its header hash is correct, its header parses as a data product, its name and its header agree on id and time, and the file is exactly the header, the data size the header states, and the two hashes. It shall refuse a product larger than `EmgCfg::MAX_DP_BYTES`, and shall never hold a product in memory: the only product-sized buffer is `EmgCfg::DP_CHUNK_BYTES`. | Unit Test | DataProduct.DpOpenReadsHeader, DataProduct.DpOpenBadHeaderHash, DataProduct.DpOpenBadDescriptor, DataProduct.DpOpenNameMismatch, DataProduct.DpOpenShortFile, DataProduct.DpOpenSizeDisagreesWithFile, DataProduct.DpOpenTooLarge, DataProduct.DpOpenMissingFile, DataProduct.DpEmptyProduct, DataProduct.DpLargeProduct |
+| REQ-EMG-038 | `Svc::Emg` shall read a product's data in order, as big-endian integers and floating-point values, bytes and skips, in chunks, correctly where a value crosses a chunk boundary, and shall never read past the data size the header states. It shall check the hash of the data as the bytes are read, and report a damaged product when the last byte is read, or when the test asks for the whole product to be checked. | Unit Test | DataProduct.DpReadValuesInOrder, DataProduct.DpReadAcrossChunkBoundaries, DataProduct.DpReadFloats, DataProduct.DpReadPastEnd, DataProduct.DpSkipAcrossChunks, DataProduct.DpFinishChecksHash, DataProduct.DpFinishBadHash, DataProduct.DpFinishAfterPartialRead, DataProduct.DpReopenResetsState, DataProduct.DpReadFailsWhenFileShrinks, DataProduct.DpFinishFailsWhenFileShrinks |
+| REQ-EMG-039 | `Svc::Emg` shall let a test check that a data product exists, waiting up to a timeout for one to be written, and that one is absent over a whole window, and shall check the header's priority, time tag and data size and the values in the data in order, the string and bytes included, with every byte of the data accounted for by a read or a skip before the end. Each check shall count in the `DATA_PRODUCT` category and report a failure with `DpCheckFailed`, giving the product id, the problem and the data offset, and a failure shall close the product so that no later check reads from a place the test no longer knows. | Unit Test | DataProductApi.DpApiFindsAndOpens, DataProductApi.DpApiWaitsForLateProduct, DataProductApi.DpApiNotFound, DataProductApi.DpApiNotConfigured, DataProductApi.DpApiTimeNotBefore, DataProductApi.DpApiAbsentPasses, DataProductApi.DpApiAbsentFailsWhenPresent, DataProductApi.DpApiHeaderChecks, DataProductApi.DpApiValuesInOrder, DataProductApi.DpApiNearAndBytes, DataProductApi.DpApiStringMatches, DataProductApi.DpApiStringMismatch, DataProductApi.DpApiValueMismatchClosesProduct, DataProductApi.DpApiEndRequiresAllConsumed, DataProductApi.DpApiEndChecksHash, DataProductApi.DpApiCheckWhole, DataProductApi.DpApiSkipThenValue, DataProductApi.DpApiPastEnd, DataProductApi.DpApiNoProductOpen, DataProductApi.DpApiOpenReplacesPrevious, DataProductApi.DpApiClosedAtCleanup, DataProductApi.DpApiOffsetReported, DataProductApi.DpApiCountedInCategory, DataProductApi.DpApiMacros |
+| REQ-EMG-040 | `Svc::Emg` shall write a run log, when enabled, as one plain text file per run in the directory given to `configureLog()`, named for the time the run began. Each line shall begin with the time, and shall be written to the file before the call returns. It shall hold the run, suite and test results at verbosity 0, add test starts, failed checks and failed data product checks at 1, and add passed checks at 2. | Unit Test | RunLog.LogPathFits, RunLog.LogWritesTimestampedLines, RunLog.LogRunWritesResults, RunLog.LogVerbosityZero, RunLog.LogVerbosityOne, RunLog.LogVerbosityTwo, RunLog.LogDpFailureLogged, RunLog.LogFailRunLogged, RunLog.LogSuiteLine |
+| REQ-EMG-041 | The `SET_LOG_ENABLED` command shall turn the run log on or off, emitting `LogEnabledSet`. The setting shall be kept in persistent state, and shall be off after a cold start. Turning it on during a run shall start the log at that point, and turning it off shall close the log. | Unit Test | RunLog.LogOffByDefault, RunLog.LogEnableCommand, RunLog.LogEnableCommandDisable, RunLog.LogEnableDuringRun, RunLog.LogDisableClosesLog, RunLog.LogPersistentRange |
+| REQ-EMG-042 | A run that resumes after a reset shall append to the log file it was writing, and a run that does not resume shall start a new one. The name shall be kept in persistent state. | Unit Test | RunLog.LogResumeAppends, RunLog.LogNewRunNewFile, RunLog.LogAppendsOnReopen |
+| REQ-EMG-043 | `Svc::Emg` shall keep a log failure from stopping a run. A line longer than `EmgCfg::MAX_LOG_LINE` shall be cut and end in `...`. A file shall not grow past `EmgCfg::MAX_LOG_BYTES`: at the limit one line shall say the log is full, later lines shall be dropped, and `LogFileFailed` shall report the limit once. A log that cannot be configured, created or opened, or whose write fails, shall be reported with `LogFileFailed` and the run shall go on without it. | Unit Test | RunLog.LogTruncatesLongLine, RunLog.LogStopsAtCap, RunLog.LogFullEvent, RunLog.LogNotOpenRefuses, RunLog.LogOpenFailures, RunLog.LogWriteFailureClosesLog, RunLog.LogCloseIsSafe, RunLog.LogNotConfigured, RunLog.LogDirectoryUnusable, RunLog.LogPathTooLong |
+| REQ-EMG-044 | `Svc::Emg` shall let a suite add a line to the run log, and shall write the text as it is, never as a format. | Unit Test | RunLog.LogSuiteLine |
 
 ## 3. Test runner design
 
@@ -188,6 +200,12 @@ What a test can call:
 | `getTlm<T>(id, value, line)` | reads a channel once |
 | `verifyTlmSeen<T>(id, value, timeoutMs, line)` | waits for the telemetry tap to have seen a value, even if replaced since |
 | `sendCmd(opcode, expected, timeoutMs, line, args...)` | sends a command and checks its response |
+| `verifyDpExists(id, notBefore, timeoutMs, line)`, `verifyDpAbsent(...)` | waits for a data product file, or checks none appears (section 6) |
+| `dpExpectPriority`, `dpExpectTime`, `dpExpectDataSize` | check the header of the open product |
+| `dpExpect<T>(value, line)`, `dpExpectNear<T>`, `dpExpectString`, `dpExpectBytes` | check the next value in the product's data |
+| `dpSkip(n, line)`, `dpEnd(line)`, `dpCheckWhole(line)`, `dpClose()` | pass over bytes, finish and check the hash, check only the hash, or close the product |
+| `dpNow()` | the time to give as `notBefore` |
+| `logLine(text)` | adds a line to the run log (section 7); not a check |
 | `expectTrue(cond, line)`, `expectFalse(cond, line)` | a check on a condition the test worked out itself |
 | `wait(ms)` | lets time pass; not a check |
 | `addErrors(n)` | counts failures the test found itself |
@@ -195,13 +213,66 @@ What a test can call:
 | `setResetExpected(bool)`, `requestReset(line)` | declare, or cause, a reset |
 
 `EMG_EXPECT_TRUE(emg, cond)`, `EMG_EXPECT_FALSE`, `EMG_VERIFY_EVENT`, `EMG_VERIFY_EVENT_ARGS`, `EMG_VERIFY_EVENT_ABSENT`,
-`EMG_VERIFY_TLM(emg, type, ...)` and `EMG_SEND_CMD` each expand to the call above with `__LINE__` filled in. They are
+`EMG_VERIFY_TLM(emg, type, ...)`, `EMG_VERIFY_DP_EXISTS`, `EMG_VERIFY_DP_ABSENT`, `EMG_DP_EXPECT(emg, type, value)`,
+`EMG_DP_END` and `EMG_SEND_CMD` each expand to the call above with `__LINE__` filled in. They are
 macros only for the line number.
 
 Each verifying call counts as one check and reports a failure with `CheckFailed`. A test passes if and only if none of
 its checks failed. The event history and the telemetry tap's samples are both cleared before and after each test, so a
 test sees only what happened during it. The one exception: after a reset, the FATALs that were saved before it are put
 back in the event history (section 3.5), and the first test of the resumed run keeps them so it can verify them.
+
+### 4.1 Reaching a component's private members
+
+A C test harness reads and writes the program's globals. A C++ component keeps its state private, and a suite is a
+separate object file loaded while the system runs, so it needs a way in that does not change the component.
+
+C++ access control is checked when a file is compiled, not when it is loaded. A suite compiled with the component's
+header is therefore allowed to touch a private member if the component's class names the suite's class as a `friend`.
+The friend class does not have to exist anywhere the component is built, only in the suite that wants access:
+
+```cpp
+// EmgDemo.hpp, in the component. This names a class; it does not define one.
+class EmgDemo final : public EmgDemoComponentBase {
+  private:
+    friend class EmgDemoSuiteAccess;     // must be in the component's namespace
+    U32 m_counter;
+};
+```
+
+```cpp
+// demoSuite.cpp, in the suite. Defines the class the component named.
+namespace EmgTest {
+class EmgDemoSuiteAccess {
+  public:
+    static U32 counter(const EmgDemo& c) { return c.m_counter; }
+    static void forceCounter(EmgDemo& c, U32 value) { c.m_counter = value; }
+};
+}  // namespace EmgTest
+```
+
+The suite then calls `EmgDemoSuiteAccess::counter(demo)`, where `demo` is the running instance, declared `extern` in
+the suite.
+
+Points to know:
+
+- **Name and namespace must agree.** The `friend class` line and the suite's class must be the same name in the same
+  namespace, or the suite defines a different class that has no access, and the compiler refuses the access.
+- **A component with no suite compiles as before.** Naming a class that is never defined is allowed, so the line costs
+  nothing in a build that has no suite, including a flight build.
+- **The helper class has full access.** Its member functions can read and write private data and call private
+  functions. The suite's own test functions are not friends: they reach the component only through what the helper
+  class exposes, so the helper is the list of what a suite may touch.
+- **The layouts must match.** The suite and the running component are built from the same header. A suite built
+  against an older header reads the wrong bytes with no error, so rebuild suites whenever the component changes.
+- **Not wanted in flight.** The friend line is an opening in the component, so a project may keep it behind a build
+  option and leave it out of a flight build, which then has no suites either.
+- **Alternatives tried.** `-fno-access-control`, `#define private public`, and a pointer to a private member all give
+  access too. They change the compiler's rules for a whole file or rely on an ISO C++ loophole, so the friend class,
+  which names exactly who may look and can be removed to prove nothing else does, was chosen.
+
+The example in `emg-test` (`EmgDemo.hpp`, `demoSuite.cpp` test 8) checks that the compiler enforces it: remove the friend
+line from the component and the suite stops compiling.
 
 ## 5. VxWorks loader
 
@@ -229,7 +300,86 @@ in use before it is relied on. Nothing else in the loader needs VxWorks to be ch
 The runtime pairing is also unchecked: a suite built for VxWorks must call `Svc::Emg`, and how the deployment exports
 that to loaded modules is a link-time matter that depends on how the deployment image is built.
 
-## 6. Known limitations
+## 6. Data product checks
+
+A deployment writes a data product as one file, `<directory>/Dp_<id>_<seconds>_<microseconds>.fdp`, holding a header, a
+hash of the header, the data, and a hash of the data (`Fw::DpContainer`). A test checks a product by reading that file.
+
+**Why the directory and not `Svc::DpCatalog`.** `DpCatalog` has no port or command that answers whether a product
+exists, and its catalog is private. Looking in the directory needs nothing from it. The cost is that the state of a
+product (untransmitted, transmitted) is not visible to EMG.
+
+**Why there is no "closed or open" check.** `DpWriter` creates a file and writes the whole product in one call. A
+product is not left open on disk, and a product still being filled is held in the producer's memory. Nothing observable
+remains to check, so EMG has no such check.
+
+**Memory.** EMG never holds a product. `open` reads the header into a small buffer, checks it with `Fw::DpContainer`
+and the file size, and reads the stored hash of the data from the end of the file. The data is then read a chunk of
+`EmgCfg::DP_CHUNK_BYTES` at a time as the test steps through it, each chunk going into a running hash. Product size is
+limited by `EmgCfg::MAX_DP_BYTES`, which bounds how long a test can spend reading one, not memory. No framework
+constant caps a product. The producer's buffer does, and in the default deployment that is
+`DataProductsConfig::BuffMgr::dpBufferStoreSize`, 10000 bytes. EMG does not assume it.
+
+**When damage is found.** The hash of the data covers every byte, so it can be checked only when every byte has been
+read. A test that stops reading early has not shown the rest of the product is undamaged. `dpEnd` requires that every
+byte was read or skipped and then checks the hash. `dpCheckWhole` reads the whole data section for the hash alone.
+
+**Using it.**
+
+```cpp
+const Fw::Time start = emg.dpNow();                  // take the time before the producer is told to write
+// ... send the command that makes the product ...
+EMG_VERIFY_DP_EXISTS(emg, 0x04000100, start, 3000);   // waits up to 3 s for the file
+emg.dpExpectPriority(7, __LINE__);
+EMG_DP_EXPECT(emg, U32, 300);                         // values in order, as the producer serialized them
+emg.dpExpectString("hello", __LINE__);                // a length (FwSizeStoreType), then the characters
+EMG_DP_END(emg);                                      // all bytes read or skipped, and the hash is good
+```
+
+A record in a product begins with its id, which the generated code writes as the producing component's base id plus
+the record's id, so a test checks `baseId + recordId` and not the bare record id. A product's id in its file name is
+likewise the component's base id plus its container id. File names are written by `DP_FILENAME_FORMAT`, which pads each
+field to at least 8 digits and does not cut a longer one, so a real id or a time in seconds is 9 or 10 digits. EMG reads
+the name's fields to the width of their types, taken from `FwDpIdType` and `U32`.
+
+`dpSkip(n)` passes over bytes that still count toward the hash. `dpExpectNear<T>(value, tolerance)` compares a
+floating-point value. `verifyDpAbsent` passes only if no matching product appears over the whole window.
+
+**Limits.**
+
+- The time of a product is its producer's time, so `notBefore` should come from `dpNow()`, which reads EMG's time port.
+- A product appears after `DpWriter` runs, not when the producer sends it. A test waits with the timeout, as event
+  checks do.
+- A reader steps through the data by naming each type, as the telemetry checks do. The format carries no record length,
+  so EMG cannot walk a product by itself, and cannot tell types of one size apart.
+- A read and the directory scan are file system work in the test's thread. A slow flash makes a large product slow.
+- Only one product is open at a time. Opening another, or any failure, closes it.
+
+## 7. Run log
+
+When enabled, EMG writes a plain text log of the run. It is a record for a person to read, and the events and telemetry
+remain the record of truth: each line is written next to the event it describes, so the two do not disagree.
+
+- **File.** `<directory>/emg_<seconds>.log`, where seconds is the time the run began, and the directory is the one given
+  to `configureLog()`. EMG creates the last directory of that path when a run starts, and not the ones above it, so
+  the parent must exist. Each line is `<seconds>.<microseconds> <text>` and is flushed as it is
+  written, so a test that resets the system does not lose the lines before it.
+- **Reset.** The name and the on/off setting are in persistent state. A run that resumes after a reset opens the same
+  file for appending. A run that begins afresh gets a new name. If the clock reads the same second, or reads zero as it
+  does before it is set, two runs share a file.
+- **Detail.** `SET_VERBOSITY` sets it. Level 0 holds run, suite and test results and the reasons a run could not go on.
+  Level 1 adds each test start, each failed check and each failed data product check. Level 2 adds passed checks.
+  `logLine` writes at every level.
+- **Bounds.** A line is at most `EmgCfg::MAX_LOG_LINE` bytes, and a longer one is cut and ends in `...`. A file is held
+  to `EmgCfg::MAX_LOG_BYTES` so a suite that logs without end cannot fill a small file system. At the limit, one line
+  says the log is full and later lines are dropped.
+- **Failure.** A log is never allowed to stop a test. If it cannot be made, opened or written, EMG emits `LogFileFailed`
+  and the run goes on without it. A failed write closes the log until the next run.
+- **A suite's lines.** `emg.logLine(text)` adds text. It is never a format, so text from a test cannot be a format
+  string. EMG's own lines are built from fixed formats.
+- **Not provided.** Console output, and a CSV or the earlier harness's file layout.
+
+## 8. Known limitations
 
 Not provided in this version:
 
@@ -238,8 +388,8 @@ Not provided in this version:
   `U32`, an `I32` and an `F32` channel cannot be distinguished by EMG.
 - Verifying telemetry values longer than `EmgCfg::MAX_TLM_SAMPLE_BYTES` through the telemetry tap; such samples are
   recorded as truncated and never match.
-- Log files of test output. Results are reported as events and telemetry.
-- Data product verification.
+- Data product state (untransmitted, transmitted), and whether a product is still open: see section 6.
+- Console output. The run log is a file (section 7).
 - What resets the system. `resetRequest` is a port that a deployment connects to the platform's reset.
 - Loading a relocatable `.o` through the POSIX loader; suites there are shared objects.
 - The unit tests have been run on macOS only. The integration tests have been run on macOS and on Linux (aarch64, in

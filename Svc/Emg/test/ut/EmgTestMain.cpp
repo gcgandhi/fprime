@@ -316,6 +316,256 @@ TEST(Loader, LoaderUnknownSymbol) {
 TEST(Loader, LoaderUnloadWhenNotLoaded) {
     Svc::EmgTester().loaderUnloadWhenNotLoaded();
 }
+TEST(DataProduct, DpFindNewest) {
+    Svc::EmgTester().dpFindNewest();
+}
+TEST(DataProduct, DpFindRespectsNotBefore) {
+    Svc::EmgTester().dpFindRespectsNotBefore();
+}
+TEST(DataProduct, DpFindIgnoresOtherIdsAndNames) {
+    Svc::EmgTester().dpFindIgnoresOtherIdsAndNames();
+}
+TEST(DataProduct, DpFindEmptyAndMissingDirectory) {
+    Svc::EmgTester().dpFindEmptyAndMissingDirectory();
+}
+TEST(DataProduct, DpFindTooManyFiles) {
+    Svc::EmgTester().dpFindTooManyFiles();
+}
+TEST(DataProduct, DpFindNameParsing) {
+    Svc::EmgTester().dpFindNameParsing();
+}
+TEST(DataProduct, DpOpenReadsHeader) {
+    Svc::EmgTester().dpOpenReadsHeader();
+}
+TEST(DataProduct, DpOpenBadHeaderHash) {
+    Svc::EmgTester().dpOpenBadHeaderHash();
+}
+TEST(DataProduct, DpOpenBadDescriptor) {
+    Svc::EmgTester().dpOpenBadDescriptor();
+}
+TEST(DataProduct, DpOpenNameMismatch) {
+    Svc::EmgTester().dpOpenNameMismatch();
+}
+TEST(DataProduct, DpOpenShortFile) {
+    Svc::EmgTester().dpOpenShortFile();
+}
+TEST(DataProduct, DpOpenSizeDisagreesWithFile) {
+    Svc::EmgTester().dpOpenSizeDisagreesWithFile();
+}
+TEST(DataProduct, DpOpenTooLarge) {
+    Svc::EmgTester().dpOpenTooLarge();
+}
+TEST(DataProduct, DpOpenMissingFile) {
+    Svc::EmgTester().dpOpenMissingFile();
+}
+TEST(DataProduct, DpReadValuesInOrder) {
+    Svc::EmgTester().dpReadValuesInOrder();
+}
+TEST(DataProduct, DpReadAcrossChunkBoundaries) {
+    Svc::EmgTester().dpReadAcrossChunkBoundaries();
+}
+TEST(DataProduct, DpReadFloats) {
+    Svc::EmgTester().dpReadFloats();
+}
+TEST(DataProduct, DpReadPastEnd) {
+    Svc::EmgTester().dpReadPastEnd();
+}
+TEST(DataProduct, DpSkipAcrossChunks) {
+    Svc::EmgTester().dpSkipAcrossChunks();
+}
+TEST(DataProduct, DpFinishChecksHash) {
+    Svc::EmgTester().dpFinishChecksHash();
+}
+TEST(DataProduct, DpFinishBadHash) {
+    Svc::EmgTester().dpFinishBadHash();
+}
+TEST(DataProduct, DpFinishAfterPartialRead) {
+    Svc::EmgTester().dpFinishAfterPartialRead();
+}
+TEST(DataProduct, DpLargeProduct) {
+    Svc::EmgTester().dpLargeProduct();
+}
+TEST(DataProduct, DpReopenResetsState) {
+    Svc::EmgTester().dpReopenResetsState();
+}
+TEST(DataProduct, DpEmptyProduct) {
+    Svc::EmgTester().dpEmptyProduct();
+}
+
+TEST(DataProduct, DpFindPathTooLong) {
+    Svc::EmgTester().dpFindPathTooLong();
+}
+TEST(DataProduct, DpReadFailsWhenFileShrinks) {
+    Svc::EmgTester().dpReadFailsWhenFileShrinks();
+}
+TEST(DataProduct, DpFinishFailsWhenFileShrinks) {
+    Svc::EmgTester().dpFinishFailsWhenFileShrinks();
+}
+
+TEST(DataProductApi, DpApiFindsAndOpens) {
+    Svc::EmgTester().dpApiFindsAndOpens();
+}
+TEST(DataProductApi, DpApiWaitsForLateProduct) {
+    Svc::EmgTester().dpApiWaitsForLateProduct();
+}
+TEST(DataProductApi, DpApiNotFound) {
+    Svc::EmgTester().dpApiNotFound();
+}
+TEST(DataProductApi, DpApiNotConfigured) {
+    Svc::EmgTester().dpApiNotConfigured();
+}
+TEST(DataProductApi, DpApiTimeNotBefore) {
+    Svc::EmgTester().dpApiTimeNotBefore();
+}
+TEST(DataProductApi, DpApiAbsentPasses) {
+    Svc::EmgTester().dpApiAbsentPasses();
+}
+TEST(DataProductApi, DpApiAbsentFailsWhenPresent) {
+    Svc::EmgTester().dpApiAbsentFailsWhenPresent();
+}
+TEST(DataProductApi, DpApiHeaderChecks) {
+    Svc::EmgTester().dpApiHeaderChecks();
+}
+TEST(DataProductApi, DpApiValuesInOrder) {
+    Svc::EmgTester().dpApiValuesInOrder();
+}
+TEST(DataProductApi, DpApiNearAndBytes) {
+    Svc::EmgTester().dpApiNearAndBytes();
+}
+TEST(DataProductApi, DpApiStringMatches) {
+    Svc::EmgTester().dpApiStringMatches();
+}
+TEST(DataProductApi, DpApiStringMismatch) {
+    Svc::EmgTester().dpApiStringMismatch();
+}
+TEST(DataProductApi, DpApiValueMismatchClosesProduct) {
+    Svc::EmgTester().dpApiValueMismatchClosesProduct();
+}
+TEST(DataProductApi, DpApiEndRequiresAllConsumed) {
+    Svc::EmgTester().dpApiEndRequiresAllConsumed();
+}
+TEST(DataProductApi, DpApiEndChecksHash) {
+    Svc::EmgTester().dpApiEndChecksHash();
+}
+TEST(DataProductApi, DpApiCheckWhole) {
+    Svc::EmgTester().dpApiCheckWhole();
+}
+TEST(DataProductApi, DpApiSkipThenValue) {
+    Svc::EmgTester().dpApiSkipThenValue();
+}
+TEST(DataProductApi, DpApiPastEnd) {
+    Svc::EmgTester().dpApiPastEnd();
+}
+TEST(DataProductApi, DpApiNoProductOpen) {
+    Svc::EmgTester().dpApiNoProductOpen();
+}
+TEST(DataProductApi, DpApiOpenReplacesPrevious) {
+    Svc::EmgTester().dpApiOpenReplacesPrevious();
+}
+TEST(DataProductApi, DpApiClosedAtCleanup) {
+    Svc::EmgTester().dpApiClosedAtCleanup();
+}
+TEST(DataProductApi, DpApiOffsetReported) {
+    Svc::EmgTester().dpApiOffsetReported();
+}
+TEST(DataProductApi, DpApiCountedInCategory) {
+    Svc::EmgTester().dpApiCountedInCategory();
+}
+TEST(DataProductApi, DpApiConfigureTooLong) {
+    Svc::EmgTester().dpApiConfigureTooLong();
+}
+TEST(DataProductApi, DpApiMacros) {
+    Svc::EmgTester().dpApiMacros();
+}
+TEST(DataProductApi, DpApiDirectoryUnreadable) {
+    Svc::EmgTester().dpApiDirectoryUnreadable();
+}
+
+TEST(RunLog, LogPathFits) {
+    Svc::EmgTester().logPathFits();
+}
+TEST(RunLog, LogPathTooLong) {
+    Svc::EmgTester().logPathTooLong();
+}
+TEST(RunLog, LogWritesTimestampedLines) {
+    Svc::EmgTester().logWritesTimestampedLines();
+}
+TEST(RunLog, LogAppendsOnReopen) {
+    Svc::EmgTester().logAppendsOnReopen();
+}
+TEST(RunLog, LogTruncatesLongLine) {
+    Svc::EmgTester().logTruncatesLongLine();
+}
+TEST(RunLog, LogStopsAtCap) {
+    Svc::EmgTester().logStopsAtCap();
+}
+TEST(RunLog, LogNotOpenRefuses) {
+    Svc::EmgTester().logNotOpenRefuses();
+}
+TEST(RunLog, LogOpenFailures) {
+    Svc::EmgTester().logOpenFailures();
+}
+TEST(RunLog, LogWriteFailureClosesLog) {
+    Svc::EmgTester().logWriteFailureClosesLog();
+}
+TEST(RunLog, LogCloseIsSafe) {
+    Svc::EmgTester().logCloseIsSafe();
+}
+TEST(RunLog, LogOffByDefault) {
+    Svc::EmgTester().logOffByDefault();
+}
+TEST(RunLog, LogEnableCommand) {
+    Svc::EmgTester().logEnableCommand();
+}
+TEST(RunLog, LogEnableCommandDisable) {
+    Svc::EmgTester().logEnableCommandDisable();
+}
+TEST(RunLog, LogRunWritesResults) {
+    Svc::EmgTester().logRunWritesResults();
+}
+TEST(RunLog, LogVerbosityZero) {
+    Svc::EmgTester().logVerbosityZero();
+}
+TEST(RunLog, LogVerbosityOne) {
+    Svc::EmgTester().logVerbosityOne();
+}
+TEST(RunLog, LogVerbosityTwo) {
+    Svc::EmgTester().logVerbosityTwo();
+}
+TEST(RunLog, LogNotConfigured) {
+    Svc::EmgTester().logNotConfigured();
+}
+TEST(RunLog, LogDirectoryUnusable) {
+    Svc::EmgTester().logDirectoryUnusable();
+}
+TEST(RunLog, LogResumeAppends) {
+    Svc::EmgTester().logResumeAppends();
+}
+TEST(RunLog, LogSuiteLine) {
+    Svc::EmgTester().logSuiteLine();
+}
+TEST(RunLog, LogEnableDuringRun) {
+    Svc::EmgTester().logEnableDuringRun();
+}
+TEST(RunLog, LogDisableClosesLog) {
+    Svc::EmgTester().logDisableClosesLog();
+}
+TEST(RunLog, LogFullEvent) {
+    Svc::EmgTester().logFullEvent();
+}
+TEST(RunLog, LogPersistentRange) {
+    Svc::EmgTester().logPersistentRange();
+}
+TEST(RunLog, LogNewRunNewFile) {
+    Svc::EmgTester().logNewRunNewFile();
+}
+TEST(RunLog, LogDpFailureLogged) {
+    Svc::EmgTester().logDpFailureLogged();
+}
+TEST(RunLog, LogFailRunLogged) {
+    Svc::EmgTester().logFailRunLogged();
+}
+
 TEST(VxWorksLoader, VxLoadsAndUnloads) {
     Svc::EmgTester().vxLoadsAndUnloads();
 }

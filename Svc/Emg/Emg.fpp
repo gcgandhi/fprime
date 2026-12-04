@@ -15,6 +15,7 @@ module Svc {
             EXTERNAL  @< error count added by the test itself
             RESET     @< unexpected reset detected
             INTERNAL  @< EMG internal error
+            DATA_PRODUCT @< a data product was missing, invalid, or did not hold the expected values
         }
 
         @ State of the test runner
@@ -34,6 +35,25 @@ module Svc {
             NOT_SUPPORTED    @< no loader is available on this platform
         }
 
+        @ Why a data product could not be used
+        enum DpProblem : U8 {
+            NOT_FOUND        @< no product with that id and time in the directory
+            TOO_MANY_FILES   @< the directory holds more files than EMG will examine
+            DIRECTORY_ERROR  @< the directory could not be read
+            OPEN_FAILED      @< the file could not be opened
+            SHORT_FILE       @< the file is shorter or longer than its header says
+            TOO_LARGE        @< the product is larger than the configured limit
+            BAD_HEADER_HASH  @< the hash of the header is wrong
+            BAD_HEADER       @< the header is not that of a data product
+            NAME_MISMATCH    @< the file name and the header disagree
+            BAD_DATA_HASH    @< the hash of the data is wrong
+            PAST_END         @< a read went past the end of the data
+            READ_FAILED      @< reading the file failed
+            VALUE_MISMATCH   @< a value in the product was not the one expected
+            NOT_CONSUMED     @< the test ended with data left unread
+            NOT_CONFIGURED   @< no data product directory was given
+        }
+
         @ Why a command could not be sent by a test
         enum CommandSendError : U8 {
             NOT_CONNECTED  @< the cmdOut port is not connected
@@ -47,6 +67,16 @@ module Svc {
             BAD_LINE     @< a line could not be parsed
             NO_TESTS     @< the file names no tests to run
             TOO_LONG     @< a line or the file exceeds the configured limits
+        }
+
+        @ Why the run log could not be used
+        enum LogProblem : U8 {
+            NOT_CONFIGURED   @< logging is enabled but configureLog() was never called
+            PATH_TOO_LONG    @< the log directory and file name do not fit in a path
+            DIRECTORY_FAILED @< the log directory could not be created
+            OPEN_FAILED      @< the log file could not be opened
+            WRITE_FAILED     @< a write failed; the log is closed until the next run
+            FULL             @< the log reached its size limit; later lines are dropped
         }
 
         # ----------------------------------------------------------------------
@@ -116,7 +146,7 @@ module Svc {
             testNum: U32    @< test number within that suite
         ) opcode 0x02
 
-        @ Set the verbosity of EMG console output: 0 least, 2 most
+        @ Set how much detail the run log holds: 0 run and test results, 1 adds failed checks and test starts, 2 adds passed checks
         async command SET_VERBOSITY(
             level: U8  @< verbosity level
         ) opcode 0x03
@@ -125,6 +155,11 @@ module Svc {
         async command SET_AUTO_START(
             enable: Fw.Enabled  @< ENABLED to auto-start
         ) opcode 0x04
+
+        @ Set whether EMG writes a log file for each run
+        async command SET_LOG_ENABLED(
+            enable: Fw.Enabled  @< ENABLED to write the log
+        ) opcode 0x05
 
         # ----------------------------------------------------------------------
         # Events
@@ -202,6 +237,14 @@ module Svc {
         event RunnerNotConfigured() severity warning high id 0x15 \
             format "EMG cannot run: the runner has no control file, suite directory or loader"
 
+        @ A check on a data product failed
+        event DpCheckFailed(
+            productId: U32       @< id of the product
+            problem: DpProblem   @< what was wrong
+            offset: U32          @< byte offset into the data where it happened, 0 if not applicable
+        ) severity warning low id 0x1C \
+            format "EMG data product 0x{x} check failed: {} at data offset {}" throttle 20
+
         @ A command sent by a test was answered, but not as the test expected
         event CommandResponseUnexpected(
             opCode: U32                  @< opcode of the command
@@ -277,6 +320,16 @@ module Svc {
         event VerbositySet(
             level: U8  @< verbosity now in effect
         ) severity activity low id 0x12 format "EMG verbosity set to {}"
+
+        @ The run log could not be opened or written. The run continues without it
+        event LogFileFailed(
+            problem: LogProblem  @< what went wrong
+        ) severity warning low id 0x1D format "EMG run log failed: {}" throttle 5
+
+        @ The SET_LOG_ENABLED command set the log flag
+        event LogEnabledSet(
+            enable: Fw.Enabled  @< log setting now in effect
+        ) severity activity high id 0x1E format "EMG run log set to {}"
 
         @ The SET_AUTO_START command set the auto-start flag
         event AutoStartSet(

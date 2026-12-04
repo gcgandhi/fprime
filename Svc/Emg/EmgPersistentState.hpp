@@ -12,7 +12,7 @@
 namespace Svc {
 
 //! Categories of check counted separately; matches Svc::Emg::CheckCategory
-enum : FwSizeType { EMG_CHECK_CATEGORY_COUNT = 7 };
+enum : FwSizeType { EMG_CHECK_CATEGORY_COUNT = 8 };
 
 //! The layout of the memory that survives a reset
 //!
@@ -24,7 +24,7 @@ struct EmgPersistentState {
     //! Constants are enumerators so no out-of-class definition is needed in C++14
     enum : U32 {
         MAGIC = 0x454D4750U,    //!< Identifies memory that holds an EmgPersistentState: "EMGP"
-        VERSION = 2U,           //!< Changed whenever the layout or meaning of a field changes
+        VERSION = 3U,           //!< Changed whenever the layout or meaning of a field changes
         NO_TEST = 0U,           //!< Value of lastTestNum / nextTestNum meaning "none"
         MAX_VERBOSITY = 2U      //!< Highest verbosity level
     };
@@ -41,7 +41,9 @@ struct EmgPersistentState {
     U32 resetExpected;                                    //!< nonzero if a test declared that a reset is expected
     U32 runInProgress;                                    //!< nonzero while a run is under way
     U32 autoStart;                                        //!< nonzero if EMG starts a run by itself
-    U32 verbosity;                                        //!< console verbosity, 0 to MAX_VERBOSITY
+    U32 verbosity;                                        //!< run log detail, 0 to MAX_VERBOSITY
+    U32 logEnabled;                                       //!< nonzero if EMG writes a log file for each run
+    U32 logRunSeconds;                                    //!< time of the run in progress, which names its log file
     U32 numFatals;                                        //!< FATAL ids saved, at most EmgCfg::MAX_FATALS_SAVED
     U32 fatalTail;                                        //!< index of the newest saved FATAL
     U32 fatalIds[Svc::EmgCfg::MAX_FATALS_SAVED];          //!< saved FATAL event ids, a ring

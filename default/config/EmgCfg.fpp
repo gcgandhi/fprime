@@ -21,6 +21,20 @@ module Svc {
     @ primitive type; longer values are truncated and cannot be verified
     constant MAX_TLM_SAMPLE_BYTES = 16;
 
+    @ Bytes read from a data product file at a time. This is the only buffer
+    @ EMG owns that is sized by a product; a product itself is never held in
+    @ memory, so its size is limited by the file system and by MAX_DP_BYTES
+    constant DP_CHUNK_BYTES = 512;
+
+    @ Largest data product EMG will read, in bytes of the file. A larger one is
+    @ refused when it is opened. This bounds how long a test can spend reading
+    @ a product; it is not a memory bound
+    constant MAX_DP_BYTES = 64 * 1024 * 1024;
+
+    @ Most files EMG will examine when it looks for a data product in a
+    @ directory. A directory with more is reported, and no product is chosen
+    constant MAX_DP_FILES_SCANNED = 200;
+
     @ Default tolerance for comparing a floating-point telemetry value, used
     @ when a test does not give one
     constant DEFAULT_FLOAT_TOLERANCE = 0.001;
@@ -40,6 +54,15 @@ module Svc {
 
     @ Seconds to wait between tests, counted in schedIn ticks of 1 Hz
     constant WAIT_BETWEEN_TESTS_SEC = 10;
+
+    @ Longest line written to the run log, counting the timestamp and the newline.
+    @ A longer line is cut and ends in "..."
+    constant MAX_LOG_LINE = 256;
+
+    @ Largest a run's log file may grow, in bytes. At the limit one "log full"
+    @ line is written and later lines are dropped. Protects a small file system
+    @ from a suite that logs without end
+    constant MAX_LOG_BYTES = 1024 * 1024;
 
     @ Maximum length of a file path, and of a suite name
     constant MAX_PATH_LEN = 256;

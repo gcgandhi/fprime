@@ -16,6 +16,8 @@
 #include <Svc/Emg/EmgComponentAc.hpp>
 #include <Svc/Emg/EmgCmdTracker.hpp>
 #include <Svc/Emg/EmgControlFile.hpp>
+#include <Svc/Emg/EmgDataProduct.hpp>
+#include <Svc/Emg/EmgLog.hpp>
 #include <Svc/Emg/EmgEventHistory.hpp>
 #include <Svc/Emg/EmgPersistentState.hpp>
 #include <Svc/Emg/EmgRunner.hpp>
@@ -59,6 +61,27 @@ class Emg final : public EmgComponentBase {
                          EmgSuiteLoader& loader         //!< how suites are loaded
     );
 
+    //! Tell EMG where data products are written, for the data product checks
+    //!
+    //! Optional: without it, every data product check fails with NOT_CONFIGURED. Call after configure().
+    //! \return false, leaving it unset, if the path does not fit
+    bool configureDataProducts(const char* directory  //!< directory the data products are written to
+    );
+
+    //! Tell EMG where to write run logs, which SET_LOG_ENABLED turns on
+    //!
+    //! Optional: with logging enabled and no directory, each run reports LogFileFailed and goes on without a log.
+    //! Call after configure(). The directory is created when a run starts.
+    //! \return false, leaving it unset, if the path does not fit
+    bool configureLog(const char* directory  //!< directory the run logs are written to
+    );
+
+    //! Add a line to the run log, when logging is on
+    //!
+    //! For a suite that wants a note in the log. The text is written as it is, up to the line limit, and is never
+    //! used as a format string. It is kept at every verbosity level.
+    void logLine(const char* text);
+
     //! Free the persistent state; call once before destruction
     void cleanup();
 
@@ -78,6 +101,77 @@ class Emg final : public EmgComponentBase {
     //! \return true if the request was sent
     bool requestReset(U32 line  //!< source line of the call, for CheckFailed
     );
+
+    // ----------------------------------------------------------------------
+    // Test API: data products
+    //
+    // A test finds a product, then steps through its records in order, as the earlier verify calls did. The product is
+    // read from the file a chunk at a time and is never held whole in memory. Its data hash is checked when the last byte
+    // has been read, which dpEnd() does for what is left. A check that fails closes the product, so the checks after it
+    // fail too and a test is not misled by values read from the wrong place.
+    // ----------------------------------------------------------------------
+
+    //! The time to use as notBefore for a product the test is about to cause: the component's time now
+    Fw::Time dpNow();
+
+    //! Wait up to timeoutMs for a product with this id, written at or after notBefore, and open it
+    //!
+    //! Opens the newest such product and checks its header. A failure is counted in the DATA_PRODUCT category.
+    //! \return true if a product was found and its header is valid
+    bool verifyDpExists(FwDpIdType id, const Fw::Time& notBefore, U32 timeoutMs, U32 line);
+
+    //! Check that no product with this id was written at or after notBefore, over timeoutMs
+    //! \return true if none appeared
+    bool verifyDpAbsent(FwDpIdType id, const Fw::Time& notBefore, U32 timeoutMs, U32 line);
+
+    //! Check the priority in the header of the open product
+    bool dpExpectPriority(U32 expected, U32 line);
+
+    //! Check the time tag in the header of the open product
+    bool dpExpectTime(const Fw::Time& expected, U32 line);
+
+    //! Check the size of the data the header states
+    bool dpExpectDataSize(FwSizeType expected, U32 line);
+
+    //! Read the next value of the open product and check it equals expected
+    //!
+    //! The value is read as T in big-endian order. For floating-point types, dpExpectNear compares within a tolerance.
+    template <typename T>
+    bool dpExpect(T expected, U32 line) {
+        T actual = T();
+        const EmgDpStatus status = this->dpRead<T>(actual);
+        return this->dpResult(status, status == EmgDpStatus::OK && actual == expected, line);
+    }
+
+    //! As dpExpect, for F32 or F64, within a tolerance
+    template <typename T>
+    bool dpExpectNear(T expected, T tolerance, U32 line) {
+        T actual = T();
+        const EmgDpStatus status = this->dpRead<T>(actual);
+        const EmgTlmNear<T> near = {expected, tolerance};
+        return this->dpResult(status, status == EmgDpStatus::OK && near(actual), line);
+    }
+
+    //! Read the next size bytes and check they equal expected
+    bool dpExpectBytes(const U8* expected, FwSizeType size, U32 line);
+
+    //! Read a string as F Prime serializes it, its length and then its characters, and check it equals expected
+    bool dpExpectString(const char* expected, U32 line);
+
+    //! Pass over size bytes without checking them; they still count toward the hash
+    bool dpSkip(FwSizeType size, U32 line);
+
+    //! Check that all of the data has been read or skipped, and that its hash is right, then close the product
+    //!
+    //! A test that does not call this has not checked the data hash, and reading stops being checked when the test ends.
+    //! The product is closed when the test ends whether or not this is called.
+    bool dpEnd(U32 line);
+
+    //! Read everything and check only the data hash, then close the product; for a test that wants no values
+    bool dpCheckWhole(U32 line);
+
+    //! Close the open product, if any
+    void dpClose();
 
     // ----------------------------------------------------------------------
     // Test API: general checks
@@ -279,6 +373,8 @@ class Emg final : public EmgComponentBase {
 
     void SET_AUTO_START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) override;
 
+    void SET_LOG_ENABLED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) override;
+
   private:
     // ----------------------------------------------------------------------
     // Helpers
@@ -333,6 +429,37 @@ class Emg final : public EmgComponentBase {
                        U32 line,
                        Fw::CmdArgBuffer& arguments,
                        bool packed);
+
+    //! Read the next T of the open product; T is one of U8, U16, U32, U64, F32, F64
+    template <typename T>
+    EmgDpStatus dpRead(T& value);
+
+    //! Count a data product check; on failure report it, and close the product so later checks do not read from the
+    //! wrong place
+    bool dpResult(EmgDpStatus status, bool passed, U32 line);
+
+    //! Add a line to the run log if logging is on and the verbosity is at least level
+    void logWrite(U8 level, const char* text);
+
+    //! Add a line, built from a format and its arguments, to the run log
+    //!
+    //! Formats are fixed strings in EMG's own code, never text from a suite or from the ground
+#if defined(__GNUC__)
+    __attribute__((format(printf, 3, 4)))
+#endif
+    void logf(U8 level, const char* format, ...);
+
+    //! Open the run's log if logging is on and a run is under way; reports LogFileFailed if it cannot
+    void openLog();
+
+    //! Report a failed data product check as an event and in the log
+    void reportDpCheckFailed(U32 productId, Emg_DpProblem problem, U32 offset);
+
+    //! Report a failed data product check with a problem that is not a read status
+    bool dpFail(Emg_DpProblem problem, U32 line);
+
+    //! The event reason for a data product status
+    static Emg_DpProblem dpProblem(EmgDpStatus status);
 
     //! Report events saved before the last reset
     void reportSavedFatals();
@@ -444,7 +571,12 @@ class Emg final : public EmgComponentBase {
     EmgTlmHistory m_tlmHistory;       //!< telemetry samples seen on tlmTapIn
     Os::Mutex m_stateLock;            //!< Guards writes to *m_state: fatalIn runs on the sender's thread, the rest on EMG's
     EmgControlFile m_controlFile;     //!< the plan
+    EmgLog m_log;                     //!< the run's log file, open only while a run is under way and logging is on
+    char m_logDirectory[Svc::EmgCfg::MAX_PATH_LEN];  //!< where run logs are written; empty until configured
     EmgRunner m_runner;               //!< chooses tests and loads suites; does nothing until configureRunner()
+    char m_dpDirectory[Svc::EmgCfg::MAX_PATH_LEN];  //!< where data products are written; empty until configured
+    EmgDpReader m_dpReader;           //!< the data product a test is stepping through, if any
+    FwSizeType m_dpOffset;            //!< bytes of data read or skipped from it, for reports
     U32 m_waitTicks;                  //!< ticks left in the wait between tests
     char m_suiteName[Svc::EmgCfg::MAX_SUITE_NAME_LEN];  //!< suite reported as started, so SuiteStarted is sent once
     U32 m_suiteTestsRun;              //!< tests of the current suite that have run in this run
@@ -455,6 +587,13 @@ class Emg final : public EmgComponentBase {
     Os::Mutex m_stopLock;             //!< Guards m_stopRequested, which STOP sets from the caller's thread
     bool m_stopRequested;             //!< STOP was received and the run has not ended
 };
+
+template <> EmgDpStatus Emg::dpRead<U8>(U8& value);
+template <> EmgDpStatus Emg::dpRead<U16>(U16& value);
+template <> EmgDpStatus Emg::dpRead<U32>(U32& value);
+template <> EmgDpStatus Emg::dpRead<U64>(U64& value);
+template <> EmgDpStatus Emg::dpRead<F32>(F32& value);
+template <> EmgDpStatus Emg::dpRead<F64>(F64& value);
 
 }  // namespace Svc
 
@@ -472,6 +611,12 @@ class Emg final : public EmgComponentBase {
     ((emg).verifyEventAbsent((id), (timeoutMs), static_cast<U32>(__LINE__)))
 #define EMG_VERIFY_TLM(emg, type, id, value, timeoutMs) \
     ((emg).template verifyTlm<type>((id), (value), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_DP_EXISTS(emg, id, notBefore, timeoutMs) \
+    ((emg).verifyDpExists((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_VERIFY_DP_ABSENT(emg, id, notBefore, timeoutMs) \
+    ((emg).verifyDpAbsent((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
+#define EMG_DP_EXPECT(emg, type, value) ((emg).template dpExpect<type>((value), static_cast<U32>(__LINE__)))
+#define EMG_DP_END(emg) ((emg).dpEnd(static_cast<U32>(__LINE__)))
 #define EMG_SEND_CMD(emg, opcode, expected, timeoutMs, ...) \
     ((emg).sendCmd((opcode), (expected), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
 

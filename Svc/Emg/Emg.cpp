@@ -5,6 +5,8 @@
 
 #include <Fw/Types/Assert.hpp>
 #include <Svc/Emg/Emg.hpp>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 
 namespace Svc {
@@ -26,7 +28,12 @@ Emg::Emg(const char* const compName)
       m_tlmHistory(),
       m_stateLock(),
       m_controlFile(),
+      m_log(),
+      m_logDirectory(),
       m_runner(),
+      m_dpDirectory(),
+      m_dpReader(),
+      m_dpOffset(0),
       m_waitTicks(0),
       m_suiteName(),
       m_suiteTestsRun(0),
@@ -62,6 +69,9 @@ void Emg::configure(FwEnumStoreType memId, Fw::MemAllocator& allocator) {
     this->m_history.clear();
     this->m_tlmHistory.clear();
     this->m_cmdTracker.disarm();
+    this->m_dpReader.close();
+    this->m_dpOffset = 0;
+    this->m_log.close();
 
     bool recoverable = false;
     FwSizeType size = sizeof(EmgPersistentState);
@@ -85,6 +95,8 @@ void Emg::configure(FwEnumStoreType memId, Fw::MemAllocator& allocator) {
 
 void Emg::cleanup() {
     this->m_runner.unloadSuite();
+    this->m_dpReader.close();
+    this->m_log.close();
     if (this->m_state != nullptr) {
         FW_ASSERT(this->m_allocator != nullptr);
         this->m_allocator->deallocate(this->m_memId, this->m_state);
@@ -100,6 +112,37 @@ bool Emg::configureRunner(const char* controlFilePath, const char* suiteDirector
         return false;
     }
     return this->m_runner.configure(this->m_controlFile, loader, suiteDirectory);
+}
+
+bool Emg::configureLog(const char* directory) {
+    FW_ASSERT(directory != nullptr);
+    this->m_logDirectory[0] = '\0';
+    const FwSizeType length = ::strnlen(directory, sizeof(this->m_logDirectory));
+    // A directory that does not fit would be cut short and name another place, so it is refused
+    if (length >= sizeof(this->m_logDirectory)) {
+        return false;
+    }
+    (void)::memcpy(this->m_logDirectory, directory, length);
+    this->m_logDirectory[length] = '\0';
+    return true;
+}
+
+void Emg::logLine(const char* text) {
+    FW_ASSERT(text != nullptr);
+    this->logWrite(0, text);
+}
+
+bool Emg::configureDataProducts(const char* directory) {
+    FW_ASSERT(directory != nullptr);
+    this->m_dpDirectory[0] = '\0';
+    const FwSizeType length = ::strnlen(directory, sizeof(this->m_dpDirectory));
+    // A directory that does not fit would be cut short and name another place, so it is refused
+    if (length >= sizeof(this->m_dpDirectory)) {
+        return false;
+    }
+    (void)::memcpy(this->m_dpDirectory, directory, static_cast<size_t>(length));
+    this->m_dpDirectory[length] = '\0';
+    return true;
 }
 
 void Emg::setResetExpected(bool expected) {
@@ -175,7 +218,302 @@ bool Emg::requestReset(U32 line) {
     // A request that goes out is not a check: the reset it causes is counted when the run resumes
     this->setResetExpected(true);
     this->log_ACTIVITY_HI_ResetRequested();
+    this->logf(0, "reset requested");
     this->resetRequest_out(0);
+    return true;
+}
+
+// ----------------------------------------------------------------------
+// Test API: data products
+// ----------------------------------------------------------------------
+
+Emg_DpProblem Emg::dpProblem(EmgDpStatus status) {
+    switch (status) {
+        case EmgDpStatus::NOT_FOUND:
+            return Emg_DpProblem::NOT_FOUND;
+        case EmgDpStatus::TOO_MANY_FILES:
+            return Emg_DpProblem::TOO_MANY_FILES;
+        case EmgDpStatus::DIRECTORY_ERROR:
+            return Emg_DpProblem::DIRECTORY_ERROR;
+        case EmgDpStatus::OPEN_FAILED:
+            return Emg_DpProblem::OPEN_FAILED;
+        case EmgDpStatus::SHORT_FILE:
+            return Emg_DpProblem::SHORT_FILE;
+        case EmgDpStatus::TOO_LARGE:
+            return Emg_DpProblem::TOO_LARGE;
+        case EmgDpStatus::BAD_HEADER_HASH:
+            return Emg_DpProblem::BAD_HEADER_HASH;
+        case EmgDpStatus::BAD_HEADER:
+            return Emg_DpProblem::BAD_HEADER;
+        case EmgDpStatus::NAME_MISMATCH:
+            return Emg_DpProblem::NAME_MISMATCH;
+        case EmgDpStatus::BAD_DATA_HASH:
+            return Emg_DpProblem::BAD_DATA_HASH;
+        case EmgDpStatus::PAST_END:
+            return Emg_DpProblem::PAST_END;
+        case EmgDpStatus::READ_FAILED:
+        case EmgDpStatus::OK:
+        default:
+            // OK is never reported; anything else unnamed is a failed read
+            return Emg_DpProblem::READ_FAILED;
+    }
+}
+
+Fw::Time Emg::dpNow() {
+    return this->getTime();
+}
+
+bool Emg::dpFail(Emg_DpProblem problem, U32 line) {
+    const U32 id = this->m_dpReader.isOpen() ? static_cast<U32>(this->m_dpReader.id()) : 0U;
+    this->reportDpCheckFailed(id, problem, static_cast<U32>(this->m_dpOffset));
+    this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, false, id, line);
+    // Later checks must not read from a position the failed check left unknown
+    this->dpClose();
+    return false;
+}
+
+bool Emg::dpResult(EmgDpStatus status, bool passed, U32 line) {
+    if (passed) {
+        const U32 id = static_cast<U32>(this->m_dpReader.id());
+        this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, true, id, line);
+        return true;
+    }
+    if (status != EmgDpStatus::OK) {
+        return this->dpFail(dpProblem(status), line);
+    }
+    return this->dpFail(Emg_DpProblem::VALUE_MISMATCH, line);
+}
+
+void Emg::dpClose() {
+    this->m_dpReader.close();
+    this->m_dpOffset = 0;
+}
+
+bool Emg::verifyDpExists(FwDpIdType id, const Fw::Time& notBefore, U32 timeoutMs, U32 line) {
+    this->dpClose();
+    if (this->m_dpDirectory[0] == '\0') {
+        this->reportDpCheckFailed(static_cast<U32>(id), Emg_DpProblem::NOT_CONFIGURED, 0U);
+        this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, false, id, line);
+        return false;
+    }
+    EmgWait wait(timeoutMs);
+    EmgDpFile file;
+    EmgDpStatus status = emgFindDataProduct(this->m_dpDirectory, id, notBefore, file);
+    // Bounded by count as well as by time, so a pause that returns early cannot spin forever. Only "not there yet" is
+    // worth waiting for: a directory that cannot be read or holds too many files will not change in a test's time.
+    for (U32 poll = 0; (poll < wait.maxPolls()) && (status == EmgDpStatus::NOT_FOUND) && !wait.expired(); poll++) {
+        wait.pause();
+        status = emgFindDataProduct(this->m_dpDirectory, id, notBefore, file);
+    }
+    if (status == EmgDpStatus::OK) {
+        status = this->m_dpReader.open(file);
+    }
+    if (status != EmgDpStatus::OK) {
+        this->reportDpCheckFailed(static_cast<U32>(id), dpProblem(status), 0U);
+        this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, false, id, line);
+        this->dpClose();
+        return false;
+    }
+    this->m_dpOffset = 0;
+    this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, true, id, line);
+    return true;
+}
+
+bool Emg::verifyDpAbsent(FwDpIdType id, const Fw::Time& notBefore, U32 timeoutMs, U32 line) {
+    this->dpClose();
+    if (this->m_dpDirectory[0] == '\0') {
+        this->reportDpCheckFailed(static_cast<U32>(id), Emg_DpProblem::NOT_CONFIGURED, 0U);
+        this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, false, id, line);
+        return false;
+    }
+    // A product that appears at any point in the window fails the check, so the whole window is watched
+    EmgWait wait(timeoutMs);
+    EmgDpFile file;
+    EmgDpStatus status = emgFindDataProduct(this->m_dpDirectory, id, notBefore, file);
+    for (U32 poll = 0; (poll < wait.maxPolls()) && (status == EmgDpStatus::NOT_FOUND) && !wait.expired(); poll++) {
+        wait.pause();
+        status = emgFindDataProduct(this->m_dpDirectory, id, notBefore, file);
+    }
+    if (status == EmgDpStatus::NOT_FOUND) {
+        this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, true, id, line);
+        return true;
+    }
+    // Found, or the directory could not be examined, which means absence cannot be shown
+    // Found means a product was there that the test said would not be, which is reported as a value that was not expected
+    const Emg_DpProblem problem = (status == EmgDpStatus::OK) ? Emg_DpProblem(Emg_DpProblem::VALUE_MISMATCH) : dpProblem(status);
+    this->reportDpCheckFailed(static_cast<U32>(id), problem, 0U);
+    this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, false, id, line);
+    return false;
+}
+
+bool Emg::dpExpectPriority(U32 expected, U32 line) {
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    return this->dpResult(EmgDpStatus::OK, this->m_dpReader.priority() == expected, line);
+}
+
+bool Emg::dpExpectTime(const Fw::Time& expected, U32 line) {
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    const Fw::Time actual = this->m_dpReader.timeTag();
+    return this->dpResult(EmgDpStatus::OK,
+                          (actual.getSeconds() == expected.getSeconds()) && (actual.getUSeconds() == expected.getUSeconds()),
+                          line);
+}
+
+bool Emg::dpExpectDataSize(FwSizeType expected, U32 line) {
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    return this->dpResult(EmgDpStatus::OK, this->m_dpReader.dataSize() == expected, line);
+}
+
+template <>
+EmgDpStatus Emg::dpRead<U8>(U8& value) {
+    if (!this->m_dpReader.isOpen()) {
+        return EmgDpStatus::OPEN_FAILED;
+    }
+    const EmgDpStatus status = this->m_dpReader.readU8(value);
+    this->m_dpOffset += (status == EmgDpStatus::OK) ? sizeof(U8) : 0;
+    return status;
+}
+
+template <>
+EmgDpStatus Emg::dpRead<U16>(U16& value) {
+    if (!this->m_dpReader.isOpen()) {
+        return EmgDpStatus::OPEN_FAILED;
+    }
+    const EmgDpStatus status = this->m_dpReader.readU16(value);
+    this->m_dpOffset += (status == EmgDpStatus::OK) ? sizeof(U16) : 0;
+    return status;
+}
+
+template <>
+EmgDpStatus Emg::dpRead<U32>(U32& value) {
+    if (!this->m_dpReader.isOpen()) {
+        return EmgDpStatus::OPEN_FAILED;
+    }
+    const EmgDpStatus status = this->m_dpReader.readU32(value);
+    this->m_dpOffset += (status == EmgDpStatus::OK) ? sizeof(U32) : 0;
+    return status;
+}
+
+template <>
+EmgDpStatus Emg::dpRead<U64>(U64& value) {
+    if (!this->m_dpReader.isOpen()) {
+        return EmgDpStatus::OPEN_FAILED;
+    }
+    const EmgDpStatus status = this->m_dpReader.readU64(value);
+    this->m_dpOffset += (status == EmgDpStatus::OK) ? sizeof(U64) : 0;
+    return status;
+}
+
+template <>
+EmgDpStatus Emg::dpRead<F32>(F32& value) {
+    if (!this->m_dpReader.isOpen()) {
+        return EmgDpStatus::OPEN_FAILED;
+    }
+    const EmgDpStatus status = this->m_dpReader.readF32(value);
+    this->m_dpOffset += (status == EmgDpStatus::OK) ? sizeof(F32) : 0;
+    return status;
+}
+
+template <>
+EmgDpStatus Emg::dpRead<F64>(F64& value) {
+    if (!this->m_dpReader.isOpen()) {
+        return EmgDpStatus::OPEN_FAILED;
+    }
+    const EmgDpStatus status = this->m_dpReader.readF64(value);
+    this->m_dpOffset += (status == EmgDpStatus::OK) ? sizeof(F64) : 0;
+    return status;
+}
+
+bool Emg::dpExpectBytes(const U8* expected, FwSizeType size, U32 line) {
+    FW_ASSERT((expected != nullptr) || (size == 0));
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    // Compared a few bytes at a time, so a long expectation needs no buffer of its own
+    FwSizeType compared = 0;
+    bool same = true;
+    while (compared < size) {
+        U8 piece[16];
+        const FwSizeType want = ((size - compared) < sizeof(piece)) ? (size - compared) : sizeof(piece);
+        const EmgDpStatus status = this->m_dpReader.readBytes(piece, want);
+        if (status != EmgDpStatus::OK) {
+            return this->dpResult(status, false, line);
+        }
+        this->m_dpOffset += want;
+        same = same && (::memcmp(piece, &expected[compared], static_cast<size_t>(want)) == 0);
+        compared += want;
+    }
+    return this->dpResult(EmgDpStatus::OK, same, line);
+}
+
+bool Emg::dpExpectString(const char* expected, U32 line) {
+    FW_ASSERT(expected != nullptr);
+    // F Prime serializes a string as its length, in FwSizeStoreType, then the characters. That type is 8 bytes on a
+    // platform whose FwSizeType is 64-bit, so it is read as the type and not as a U32.
+    FwSizeStoreType length = 0;
+    const EmgDpStatus lengthStatus = this->dpRead<FwSizeStoreType>(length);
+    if (lengthStatus != EmgDpStatus::OK) {
+        return this->dpResult(lengthStatus, false, line);
+    }
+    const FwSizeType expectedLength = ::strlen(expected);
+    if (static_cast<FwSizeType>(length) != expectedLength) {
+        // A different length cannot match; the characters are skipped so the position stays right for a later check
+        const EmgDpStatus skipped = this->m_dpReader.skip(length);
+        if (skipped == EmgDpStatus::OK) {
+            this->m_dpOffset += length;
+        }
+        return this->dpResult(skipped, false, line);
+    }
+    return this->dpExpectBytes(reinterpret_cast<const U8*>(expected), expectedLength, line);
+}
+
+bool Emg::dpSkip(FwSizeType size, U32 line) {
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    const EmgDpStatus status = this->m_dpReader.skip(size);
+    if (status == EmgDpStatus::OK) {
+        this->m_dpOffset += size;
+    }
+    return this->dpResult(status, status == EmgDpStatus::OK, line);
+}
+
+bool Emg::dpEnd(U32 line) {
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    // All of the data must have been read or skipped, as the earlier verify calls required; anything left over is a
+    // value the test did not account for
+    if (this->m_dpReader.remaining() != 0U) {
+        return this->dpFail(Emg_DpProblem::NOT_CONSUMED, line);
+    }
+    const EmgDpStatus status = this->m_dpReader.finish();
+    const bool passed = (status == EmgDpStatus::OK);
+    const U32 id = static_cast<U32>(this->m_dpReader.id());
+    if (passed) {
+        this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, true, id, line);
+        this->dpClose();
+        return true;
+    }
+    return this->dpFail(dpProblem(status), line);
+}
+
+bool Emg::dpCheckWhole(U32 line) {
+    if (!this->m_dpReader.isOpen()) {
+        return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
+    }
+    const EmgDpStatus status = this->m_dpReader.finish();
+    if (status != EmgDpStatus::OK) {
+        return this->dpFail(dpProblem(status), line);
+    }
+    this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, true, static_cast<U32>(this->m_dpReader.id()), line);
+    this->dpClose();
     return true;
 }
 
@@ -262,6 +600,99 @@ EmgPersistentState& Emg::state() {
     return *this->m_state;
 }
 
+namespace {
+
+//! The name of a generated enum value, for the log
+template <typename E>
+void enumName(const E& value, char* out, FwSizeType size) {
+#if FW_SERIALIZABLE_TO_STRING
+    Fw::String name;
+    value.toString(name);
+    // The generated text is "NAME (number)"; the log wants the name
+    (void)::snprintf(out, static_cast<size_t>(size), "%s", name.toChar());
+    char* const suffix = ::strstr(out, " (");
+    if (suffix != nullptr) {
+        *suffix = '\0';
+    }
+#else
+    (void)::snprintf(out, static_cast<size_t>(size), "%u", static_cast<unsigned>(value.e));
+#endif
+}
+
+}  // namespace
+
+void Emg::logWrite(U8 level, const char* text) {
+    // The common case, logging off, costs one test and takes no lock
+    if (!this->m_log.isOpen()) {
+        return;
+    }
+    U32 verbosity = 0;
+    {
+        Os::ScopeLock lock(this->m_stateLock);
+        verbosity = this->state().verbosity;
+    }
+    if (level > verbosity) {
+        return;
+    }
+    const EmgLogStatus status = this->m_log.write(this->getTime(), text);
+    if (status == EmgLogStatus::WRITE_FAILED) {
+        this->log_WARNING_LO_LogFileFailed(Emg_LogProblem::WRITE_FAILED);
+    } else if (status == EmgLogStatus::FULL) {
+        this->log_WARNING_LO_LogFileFailed(Emg_LogProblem::FULL);
+    }
+}
+
+void Emg::logf(U8 level, const char* format, ...) {
+    if (!this->m_log.isOpen()) {
+        return;
+    }
+    char text[Svc::EmgCfg::MAX_LOG_LINE];
+    va_list arguments;
+    va_start(arguments, format);
+    // A line that does not fit is cut here, and EmgLog::write marks one that is still too long
+    (void)::vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    this->logWrite(level, text);
+}
+
+void Emg::openLog() {
+    this->m_log.close();
+    U32 runSeconds = 0;
+    {
+        Os::ScopeLock lock(this->m_stateLock);
+        EmgPersistentState& persistent = this->state();
+        if (persistent.logEnabled == 0U) {
+            return;
+        }
+        runSeconds = persistent.logRunSeconds;
+    }
+    if (this->m_logDirectory[0] == '\0') {
+        this->log_WARNING_LO_LogFileFailed(Emg_LogProblem::NOT_CONFIGURED);
+        return;
+    }
+    switch (this->m_log.open(this->m_logDirectory, runSeconds)) {
+        case EmgLogStatus::OK:
+            break;
+        case EmgLogStatus::PATH_TOO_LONG:
+            this->log_WARNING_LO_LogFileFailed(Emg_LogProblem::PATH_TOO_LONG);
+            break;
+        case EmgLogStatus::DIRECTORY_FAILED:
+            this->log_WARNING_LO_LogFileFailed(Emg_LogProblem::DIRECTORY_FAILED);
+            break;
+        default:
+            this->log_WARNING_LO_LogFileFailed(Emg_LogProblem::OPEN_FAILED);
+            break;
+    }
+}
+
+void Emg::reportDpCheckFailed(U32 productId, Emg_DpProblem problem, U32 offset) {
+    this->log_WARNING_LO_DpCheckFailed(productId, problem, offset);
+    char name[48];
+    enumName(problem, name, sizeof(name));
+    this->logf(1, "data product 0x%x check failed: %s at data offset %u", static_cast<unsigned>(productId), name,
+               static_cast<unsigned>(offset));
+}
+
 void Emg::recordCheck(Emg_CheckCategory category, bool passed, FwEventIdType checkedId, U32 line) {
     static_assert(static_cast<FwSizeType>(Emg_CheckCategory::NUM_CONSTANTS) == EMG_CHECK_CATEGORY_COUNT,
                   "persistent counters must cover every check category");
@@ -277,8 +708,15 @@ void Emg::recordCheck(Emg_CheckCategory category, bool passed, FwEventIdType che
         }
         persistent.updateCrc();
     }
+    char name[48];
+    enumName(category, name, sizeof(name));
     if (!passed) {
         this->log_WARNING_LO_CheckFailed(category, static_cast<U32>(checkedId), line);
+        this->logf(1, "check failed: %s id 0x%x at line %u", name, static_cast<unsigned>(checkedId),
+                   static_cast<unsigned>(line));
+    } else {
+        this->logf(2, "check passed: %s id 0x%x at line %u", name, static_cast<unsigned>(checkedId),
+                   static_cast<unsigned>(line));
     }
 }
 
@@ -397,6 +835,7 @@ void Emg::accountForReset() {
         return;
     }
     this->log_ACTIVITY_HI_ResumedAfterReset(expected);
+    this->logf(0, "resumed after %s reset", expected ? "an expected" : "an unexpected");
     if (!expected) {
         this->log_WARNING_HI_UnexpectedReset();
         this->recordCheck(Emg_CheckCategory::RESET, false, 0U, 0U);
@@ -422,6 +861,17 @@ bool Emg::beginRun() {
         return false;
     }
 
+    {
+        Os::ScopeLock lock(this->m_stateLock);
+        EmgPersistentState& persistent = this->state();
+        // A new run is named by when it begins; a run resuming after a reset keeps the name it had, so it appends to
+        // the same file. This holds even when the time is 0, as it is before the clock is set.
+        if (persistent.runInProgress == 0U) {
+            persistent.logRunSeconds = this->getTime().getSeconds();
+            persistent.updateCrc();
+        }
+    }
+    this->openLog();
     this->accountForReset();
     U32 line = 0;
     U32 test = 0;
@@ -451,6 +901,8 @@ bool Emg::beginRun() {
     this->m_suiteTestsRun = 0;
     this->m_suiteTestsFailed = 0;
     this->log_ACTIVITY_HI_RunStarted(line, test);
+    this->logf(0, "run started at control file line %u, test %u", static_cast<unsigned>(line),
+               static_cast<unsigned>(test));
     this->setRunnerState(Emg_RunnerState::RUNNING);
     return true;
 }
@@ -489,18 +941,28 @@ void Emg::endRun(bool stopped) {
         persistent.updateCrc();
     }
     this->log_ACTIVITY_HI_RunFinished(tests, errors, stopped);
+    this->logf(0, "run %s: %u tests, %u failed checks", stopped ? "stopped" : "finished",
+               static_cast<unsigned>(tests), static_cast<unsigned>(errors));
+    this->m_log.close();
     this->setRunnerState(Emg_RunnerState::FINISHED);
 }
 
 void Emg::failRun(const EmgNext& next) {
+    char reason[48];
     if (next.kind == EmgNextKind::CONTROL_ERROR) {
         this->log_WARNING_HI_ControlFileFailed(controlFileReason(next.controlStatus), next.fileLine);
+        enumName(controlFileReason(next.controlStatus), reason, sizeof(reason));
+        this->logf(0, "control file failed: %s at line %u", reason, static_cast<unsigned>(next.fileLine));
     } else if (next.kind == EmgNextKind::LOAD_ERROR) {
         Fw::LogStringArg name(next.suite);
         this->log_WARNING_HI_SuiteLoadFailed(name, suiteLoadReason(next.problem));
+        enumName(suiteLoadReason(next.problem), reason, sizeof(reason));
+        this->logf(0, "suite %s failed to load: %s", next.suite, reason);
     } else {
         // MISSING_TEST
         this->log_WARNING_HI_TestNotInSuite(next.suiteLine, next.testNumber);
+        this->logf(0, "suite line %u has no test %u", static_cast<unsigned>(next.suiteLine),
+                   static_cast<unsigned>(next.testNumber));
     }
     this->endRun(false);
 }
@@ -524,6 +986,8 @@ void Emg::runChosenTest(const EmgNext& chosen) {
         failedBefore = persistent.totalFailed();
     }
     this->log_ACTIVITY_LO_TestStarted(chosen.suiteLine, chosen.testNumber);
+    this->logf(1, "test started: suite line %u, test %u", static_cast<unsigned>(chosen.suiteLine),
+               static_cast<unsigned>(chosen.testNumber));
     // Each test sees only what happens during it. The one exception is the first test after a reset, which keeps the
     // FATALs that were put back in the history, so it can verify them.
     if (!this->m_keepHistoryOnce) {
@@ -551,8 +1015,13 @@ void Emg::runChosenTest(const EmgNext& chosen) {
     }
     if (errors == 0U) {
         this->log_ACTIVITY_LO_TestPassed(chosen.suiteLine, chosen.testNumber, checks);
+        this->logf(0, "test passed: suite line %u, test %u, %u checks", static_cast<unsigned>(chosen.suiteLine),
+                   static_cast<unsigned>(chosen.testNumber), static_cast<unsigned>(checks));
     } else {
         this->log_WARNING_HI_TestFailed(chosen.suiteLine, chosen.testNumber, checks, errors);
+        this->logf(0, "test FAILED: suite line %u, test %u, %u checks, %u failed",
+                   static_cast<unsigned>(chosen.suiteLine), static_cast<unsigned>(chosen.testNumber),
+                   static_cast<unsigned>(checks), static_cast<unsigned>(errors));
     }
     this->clearEvents();
     this->clearTlmSamples();
@@ -609,6 +1078,8 @@ void Emg::stepRunner() {
         this->m_suiteTestsFailed = 0;
         Fw::LogStringArg name(next.suite);
         this->log_ACTIVITY_HI_SuiteStarted(name, next.suiteLine, this->m_runner.loadedNumTests());
+        this->logf(0, "suite %s started: line %u, %u tests", next.suite, static_cast<unsigned>(next.suiteLine),
+                   static_cast<unsigned>(this->m_runner.loadedNumTests()));
         Fw::TlmString suiteTlm(next.suite);
         this->tlmWrite_CurrentSuite(suiteTlm);
     }
@@ -625,6 +1096,8 @@ void Emg::stepRunner() {
     if (lastOfSuite) {
         Fw::LogStringArg name(next.suite);
         this->log_ACTIVITY_HI_SuiteResult(name, this->m_suiteTestsRun, this->m_suiteTestsFailed);
+        this->logf(0, "suite %s result: %u run, %u failed", next.suite, static_cast<unsigned>(this->m_suiteTestsRun),
+                   static_cast<unsigned>(this->m_suiteTestsFailed));
         this->m_suiteName[0] = '\0';
     }
 
@@ -788,6 +1261,26 @@ void Emg::SET_AUTO_START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::E
     persistent.autoStart = (enable == Fw::Enabled::ENABLED) ? 1U : 0U;
     persistent.updateCrc();
     this->log_ACTIVITY_HI_AutoStartSet(enable);
+    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
+}
+
+void Emg::SET_LOG_ENABLED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) {
+    // An out-of-range enum is rejected by the generated deserializer before this handler runs
+    {
+        Os::ScopeLock lock(this->m_stateLock);
+        EmgPersistentState& persistent = this->state();
+        persistent.logEnabled = (enable == Fw::Enabled::ENABLED) ? 1U : 0U;
+        persistent.updateCrc();
+    }
+    this->log_ACTIVITY_HI_LogEnabledSet(enable);
+    if (enable == Fw::Enabled::ENABLED) {
+        // A run already under way starts its log now; one that is not starts it when it begins
+        if ((this->m_runnerState == Emg_RunnerState::RUNNING) || (this->m_runnerState == Emg_RunnerState::WAITING)) {
+            this->openLog();
+        }
+    } else {
+        this->m_log.close();
+    }
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
 

@@ -11,6 +11,7 @@
 #include "Svc/Emg/EmgCmdTracker.hpp"
 #include "Svc/Emg/EmgControlFile.hpp"
 #include "Svc/Emg/EmgControlLine.hpp"
+#include "Svc/Emg/EmgDataProduct.hpp"
 #include "Svc/Emg/EmgEventHistory.hpp"
 #include "Svc/Emg/EmgPosixSuiteLoader.hpp"
 #include "Svc/Emg/EmgRunner.hpp"
@@ -198,6 +199,103 @@ class EmgTester : public EmgGTestBase {
     void loaderUnloadWhenNotLoaded();
 
     // ----------------------------------------------------------------------
+    // Data products
+    // ----------------------------------------------------------------------
+    void dpFindNewest();
+    void dpFindRespectsNotBefore();
+    void dpFindIgnoresOtherIdsAndNames();
+    void dpFindEmptyAndMissingDirectory();
+    void dpFindTooManyFiles();
+    void dpFindNameParsing();
+    void dpOpenReadsHeader();
+    void dpOpenBadHeaderHash();
+    void dpOpenBadDescriptor();
+    void dpOpenNameMismatch();
+    void dpOpenShortFile();
+    void dpOpenSizeDisagreesWithFile();
+    void dpOpenTooLarge();
+    void dpOpenMissingFile();
+    void dpReadValuesInOrder();
+    void dpReadAcrossChunkBoundaries();
+    void dpReadFloats();
+    void dpReadPastEnd();
+    void dpSkipAcrossChunks();
+    void dpFinishChecksHash();
+    void dpFinishBadHash();
+    void dpFinishAfterPartialRead();
+    void dpLargeProduct();
+    void dpReopenResetsState();
+    void dpEmptyProduct();
+    void dpFindPathTooLong();
+    void dpReadFailsWhenFileShrinks();
+    void dpFinishFailsWhenFileShrinks();
+
+    // ----------------------------------------------------------------------
+    // Data product test API, through the component
+    // ----------------------------------------------------------------------
+    void dpApiFindsAndOpens();
+    void dpApiWaitsForLateProduct();
+    void dpApiNotFound();
+    void dpApiNotConfigured();
+    void dpApiTimeNotBefore();
+    void dpApiAbsentPasses();
+    void dpApiAbsentFailsWhenPresent();
+    void dpApiHeaderChecks();
+    void dpApiValuesInOrder();
+    void dpApiNearAndBytes();
+    void dpApiStringMatches();
+    void dpApiStringMismatch();
+    void dpApiValueMismatchClosesProduct();
+    void dpApiEndRequiresAllConsumed();
+    void dpApiEndChecksHash();
+    void dpApiCheckWhole();
+    void dpApiSkipThenValue();
+    void dpApiPastEnd();
+    void dpApiNoProductOpen();
+    void dpApiOpenReplacesPrevious();
+    void dpApiClosedAtCleanup();
+    void dpApiOffsetReported();
+    void dpApiCountedInCategory();
+    void dpApiConfigureTooLong();
+    void dpApiMacros();
+    void dpApiDirectoryUnreadable();
+
+    // ----------------------------------------------------------------------
+    // Run log
+    // ----------------------------------------------------------------------
+    //! Enable the log in a fresh directory under the scratch directory, and run a plan to its end
+    void runLogged(const char* directoryName, const char* plan, U8 verbosity, char* directory, FwSizeType directorySize);
+
+    void logPathFits();
+    void logPathTooLong();
+    void logWritesTimestampedLines();
+    void logAppendsOnReopen();
+    void logTruncatesLongLine();
+    void logStopsAtCap();
+    void logNotOpenRefuses();
+    void logOpenFailures();
+    void logWriteFailureClosesLog();
+    void logCloseIsSafe();
+    void logOffByDefault();
+    void logEnableCommand();
+    void logEnableCommandDisable();
+    void logRunWritesResults();
+    void logVerbosityZero();
+    void logVerbosityOne();
+    void logVerbosityTwo();
+    void logNotConfigured();
+    void logDirectoryUnusable();
+    void logResumeAppends();
+    void logSuiteLine();
+    void logEnableDuringRun();
+    void logDisableClosesLog();
+    void logFullEvent();
+    void logPersistentRange();
+    void logNewRunNewFile();
+    void logDpFailureLogged();
+    void logFailRunLogged();
+
+    // ----------------------------------------------------------------------
     // VxWorks loader, against a fake of the VxWorks calls
     // ----------------------------------------------------------------------
     void vxLoadsAndUnloads();
@@ -376,6 +474,12 @@ class EmgTester : public EmgGTestBase {
     void initComponents();
 
     void configureFresh();
+    //! Write a data product file into the scratch directory and return its path
+    //!
+    //! The data section is filled by fill(index) for each of dataSize bytes, so a test knows what every byte is. The
+    //! file is written with Fw::DpContainer, as DpWriter does, so it is a real product.
+    void writeProduct(const char* subdirectory, FwDpIdType id, U32 seconds, U32 microseconds, FwSizeType dataSize,
+                      U8 (*fill)(FwSizeType), EmgDpFile& file);
     //! Configure the runner with a plan written to the scratch directory
     void configureRunnerWith(const char* plan);
     //! Send one tick and run it

@@ -22,7 +22,9 @@ register_fprime_module(
     "${CMAKE_CURRENT_LIST_DIR}/EmgCmdTracker.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgControlFile.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgControlLine.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/EmgDataProduct.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgEventHistory.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/EmgLog.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgPersistentState.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgPosixSuiteLoader.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgRunner.cpp"
@@ -35,7 +37,9 @@ register_fprime_module(
     "${CMAKE_CURRENT_LIST_DIR}/EmgCmdTracker.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgControlFile.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgControlLine.hpp"
+    "${CMAKE_CURRENT_LIST_DIR}/EmgDataProduct.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgEventHistory.hpp"
+    "${CMAKE_CURRENT_LIST_DIR}/EmgLog.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgPersistentState.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgPosixSuiteLoader.hpp"
     "${CMAKE_CURRENT_LIST_DIR}/EmgRunner.hpp"
@@ -50,6 +54,8 @@ register_fprime_module(
     Fw_Types
     Fw_Log
     Fw_Cmd
+    Fw_Dp
+    Fw_Buffer
     Fw_Com
     Fw_Tlm
     Os

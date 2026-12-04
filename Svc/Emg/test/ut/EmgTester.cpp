@@ -4,10 +4,14 @@
 // ======================================================================
 
 #include "EmgTester.hpp"
+#include <Fw/Buffer/Buffer.hpp>
 #include <Fw/Cmd/CmdPacket.hpp>
+#include <Fw/Dp/DpContainer.hpp>
 #include <Os/IntervalTimer.hpp>
 #include <Fw/Log/LogPacket.hpp>
 #include <chrono>
+#include <cerrno>
+#include <cinttypes>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -166,6 +170,42 @@ void EmgTester::writeFile(const char* name, const char* text, char* path, FwSize
     const size_t length = ::strlen(text);
     FW_ASSERT(::fwrite(text, 1, length, file) == length);
     FW_ASSERT(::fclose(file) == 0);
+}
+
+void EmgTester::writeProduct(const char* subdirectory,
+                             FwDpIdType id,
+                             U32 seconds,
+                             U32 microseconds,
+                             FwSizeType dataSize,
+                             U8 (*fill)(FwSizeType),
+                             EmgDpFile& file) {
+    char directory[256];
+    FW_ASSERT(::snprintf(directory, sizeof(directory), "%s/%s", this->scratchDir(), subdirectory) > 0);
+    (void)::mkdir(directory, 0700);
+
+    const FwSizeType packetSize = Fw::DpContainer::getPacketSizeForDataSize(dataSize);
+    U8* const memory = new U8[static_cast<size_t>(packetSize)];
+    Fw::Buffer buffer(memory, packetSize);
+    Fw::DpContainer container(id, buffer);
+    container.setPriority(7);
+    container.setTimeTag(Fw::Time(seconds, microseconds));
+    container.setDataSize(dataSize);
+    for (FwSizeType i = 0; i < dataSize; i++) {
+        memory[Fw::DpContainer::DATA_OFFSET + i] = fill(i);
+    }
+    container.serializeHeader();
+    container.updateDataHash();
+
+    ::snprintf(file.path, sizeof(file.path), "%s/Dp_%08" PRI_FwDpIdType "_%08u_%08u.fdp", directory, id, seconds,
+               microseconds);
+    FILE* out = ::fopen(file.path, "wb");
+    FW_ASSERT(out != nullptr);
+    FW_ASSERT(::fwrite(memory, 1, static_cast<size_t>(packetSize), out) == static_cast<size_t>(packetSize));
+    FW_ASSERT(::fclose(out) == 0);
+    file.id = id;
+    file.seconds = seconds;
+    file.microseconds = microseconds;
+    delete[] memory;
 }
 
 EmgPersistentState& EmgTester::persistent() {
@@ -1609,6 +1649,1525 @@ void EmgTester::loaderUnloadWhenNotLoaded() {
     loader.unload(loaded);
     loader.unload(loaded);  // and a second time
     ASSERT_FALSE(loaded.isLoaded());
+}
+
+// ----------------------------------------------------------------------
+// Data products
+// ----------------------------------------------------------------------
+
+namespace {
+//! A data section where byte i is i modulo 251, so a value read from any offset is known and no two nearby bytes match
+U8 counting(FwSizeType index) {
+    return static_cast<U8>(index % 251U);
+}
+U8 zeros(FwSizeType) {
+    return 0;
+}
+//! The value of the big-endian U32 that starts at an offset of a counting data section
+U32 countingU32(FwSizeType offset) {
+    return (static_cast<U32>(counting(offset)) << 24) | (static_cast<U32>(counting(offset + 1)) << 16) |
+           (static_cast<U32>(counting(offset + 2)) << 8) | static_cast<U32>(counting(offset + 3));
+}
+constexpr FwSizeType CHUNK_BYTES = static_cast<FwSizeType>(Svc::EmgCfg::DP_CHUNK_BYTES);
+}  // namespace
+
+void EmgTester::dpFindNewest() {
+    EmgDpFile a, b, c, found;
+    this->writeProduct("dp_newest", 0x10, 100, 5, 8, counting, a);
+    this->writeProduct("dp_newest", 0x10, 300, 0, 8, counting, b);
+    this->writeProduct("dp_newest", 0x10, 200, 999999, 8, counting, c);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/dp_newest", this->scratchDir());
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0x10, Fw::Time(), found));
+    // The newest of the three by time, not by the order they were written or listed
+    ASSERT_EQ(300U, found.seconds);
+    ASSERT_STREQ(b.path, found.path);
+    ASSERT_EQ(0x10U, found.id);
+}
+
+void EmgTester::dpFindRespectsNotBefore() {
+    EmgDpFile a, b, found;
+    this->writeProduct("dp_notbefore", 0x11, 100, 500000, 8, counting, a);
+    this->writeProduct("dp_notbefore", 0x11, 100, 500001, 8, counting, b);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/dp_notbefore", this->scratchDir());
+    // At the exact time counts, a microsecond later does not
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0x11, Fw::Time(100, 500000), found));
+    ASSERT_EQ(500001U, found.microseconds);  // the newer of the two, both qualify
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0x11, Fw::Time(100, 500001), found));
+    ASSERT_EQ(500001U, found.microseconds);
+    ASSERT_EQ(EmgDpStatus::NOT_FOUND, emgFindDataProduct(directory, 0x11, Fw::Time(100, 500002), found));
+    ASSERT_EQ(EmgDpStatus::NOT_FOUND, emgFindDataProduct(directory, 0x11, Fw::Time(101, 0), found));
+    // A later second beats a larger microsecond count
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0x11, Fw::Time(99, 999999), found));
+}
+
+void EmgTester::dpFindIgnoresOtherIdsAndNames() {
+    EmgDpFile a, b, found;
+    this->writeProduct("dp_ignore", 0x12, 100, 0, 8, counting, a);
+    this->writeProduct("dp_ignore", 0x13, 900, 0, 8, counting, b);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/dp_ignore", this->scratchDir());
+    // Files that are not products, or are named almost like one
+    const char* const junk[] = {"Dp_00000012_00000500_00000000.txt", "Dp_0000012_00000500_00000000.fdp",
+                                "dp_00000012_00000500_00000000.fdp", "Dp_00000012_0000050x_00000000.fdp",
+                                "Dp_00000012_00000500_00000000.fdp.bak", "notes"};
+    for (const char* name : junk) {
+        char path[300];
+        ::snprintf(path, sizeof(path), "%s/%s", directory, name);
+        FILE* f = ::fopen(path, "w");
+        ASSERT_NE(nullptr, f);
+        ::fclose(f);
+    }
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0x12, Fw::Time(), found));
+    ASSERT_EQ(100U, found.seconds);  // only the real product with id 0x12
+    ASSERT_EQ(EmgDpStatus::NOT_FOUND, emgFindDataProduct(directory, 0x99, Fw::Time(), found));
+}
+
+void EmgTester::dpFindEmptyAndMissingDirectory() {
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/dp_empty", this->scratchDir());
+    (void)::mkdir(directory, 0700);
+    EmgDpFile found;
+    ASSERT_EQ(EmgDpStatus::NOT_FOUND, emgFindDataProduct(directory, 0x14, Fw::Time(), found));
+    ASSERT_EQ(EmgDpStatus::DIRECTORY_ERROR, emgFindDataProduct("/no/such/directory/anywhere", 0x14, Fw::Time(), found));
+    ASSERT_EQ('\0', found.path[0]);  // nothing is returned on failure
+}
+
+void EmgTester::dpFindTooManyFiles() {
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/dp_many", this->scratchDir());
+    (void)::mkdir(directory, 0700);
+    const U32 limit = static_cast<U32>(Svc::EmgCfg::MAX_DP_FILES_SCANNED);
+    // Exactly the limit is examined fully, so a match among them is found
+    for (U32 i = 0; i < limit; i++) {
+        char path[300];
+        ::snprintf(path, sizeof(path), "%s/filler_%u", directory, i);
+        FILE* f = ::fopen(path, "w");
+        ASSERT_NE(nullptr, f);
+        ::fclose(f);
+    }
+    EmgDpFile found;
+    ASSERT_EQ(EmgDpStatus::NOT_FOUND, emgFindDataProduct(directory, 0x15, Fw::Time(), found));
+    // One more file than may be examined: the answer would be a guess, so it is refused
+    char extra[300];
+    ::snprintf(extra, sizeof(extra), "%s/one_more", directory);
+    FILE* f = ::fopen(extra, "w");
+    ASSERT_NE(nullptr, f);
+    ::fclose(f);
+    ASSERT_EQ(EmgDpStatus::TOO_MANY_FILES, emgFindDataProduct(directory, 0x15, Fw::Time(), found));
+}
+
+void EmgTester::dpFindNameParsing() {
+    EmgDpFile file, found;
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/dp_names", this->scratchDir());
+    // The format pads to eight digits and does not stop there: a deployment's ids and its clock's seconds are longer.
+    // These are the sizes a real DataProducts base id (0x04000000 + a component's) and a 2026 time take.
+    this->writeProduct("dp_names", 268636160U, 1796341313U, 169130U, 8, counting, file);
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 268636160U, Fw::Time(), found));
+    ASSERT_EQ(268636160U, found.id);
+    ASSERT_EQ(1796341313U, found.seconds);
+    ASSERT_EQ(169130U, found.microseconds);
+    // The largest a U32 holds in each field, ten digits
+    this->writeProduct("dp_names", 4294967295U, 4294967295U, 999999U, 8, counting, file);
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 4294967295U, Fw::Time(), found));
+    ASSERT_EQ(4294967295U, found.seconds);
+    // Id zero and time zero, padded to eight digits
+    this->writeProduct("dp_names", 0U, 0U, 0U, 8, counting, file);
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0U, Fw::Time(), found));
+    ASSERT_EQ(0U, found.seconds);
+    // A name whose field is more than a U32 holds, or is not digits, or is shorter than the format writes, is no product
+    const char* const junk[] = {"Dp_00000007_00000008_00000009.fdp", "Dp_4294967296_00000008_00000009.fdp",
+                                "Dp_00000007_99999999999_00000009.fdp", "Dp_0000007_00000008_00000009.fdp",
+                                "Dp_00000007_00000008_0000009.fdp", "Dp_00000007_00000008_00000009x.fdp",
+                                "Dp_00000007__00000009.fdp", "Dp_00000007_00000008.fdp"};
+    for (const char* name : junk) {
+        char path[300];
+        ::snprintf(path, sizeof(path), "%s/%s", directory, name);
+        FILE* f = ::fopen(path, "w");
+        ASSERT_NE(nullptr, f);
+        ::fclose(f);
+    }
+    // Only the first of them is a product name, and its id is 7
+    ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 7U, Fw::Time(), found));
+    ASSERT_EQ(8U, found.seconds);
+    ASSERT_EQ(9U, found.microseconds);
+    ASSERT_EQ(EmgDpStatus::NOT_FOUND, emgFindDataProduct(directory, 8U, Fw::Time(), found));
+}
+
+void EmgTester::dpOpenReadsHeader() {
+    EmgDpFile file;
+    this->writeProduct("dp_open", 0x20, 1234, 5678, 100, counting, file);
+    EmgDpReader reader;
+    ASSERT_FALSE(reader.isOpen());
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    ASSERT_TRUE(reader.isOpen());
+    ASSERT_EQ(0x20U, reader.id());
+    ASSERT_EQ(7U, reader.priority());
+    ASSERT_EQ(1234U, reader.timeTag().getSeconds());
+    ASSERT_EQ(5678U, reader.timeTag().getUSeconds());
+    ASSERT_EQ(100U, reader.dataSize());
+    ASSERT_EQ(100U, reader.remaining());
+    reader.close();
+    ASSERT_FALSE(reader.isOpen());
+    reader.close();  // twice is harmless
+}
+
+void EmgTester::dpOpenBadHeaderHash() {
+    EmgDpFile file;
+    this->writeProduct("dp_badhdr", 0x21, 10, 0, 100, counting, file);
+    // Flip one bit inside the header
+    FILE* f = ::fopen(file.path, "r+b");
+    ASSERT_NE(nullptr, f);
+    ASSERT_EQ(0, ::fseek(f, static_cast<long>(Fw::DpContainer::Header::PRIORITY_OFFSET + 1), SEEK_SET));
+    int byte = ::fgetc(f);
+    ASSERT_EQ(0, ::fseek(f, static_cast<long>(Fw::DpContainer::Header::PRIORITY_OFFSET + 1), SEEK_SET));
+    ::fputc(byte ^ 0x01, f);
+    ::fclose(f);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::BAD_HEADER_HASH, reader.open(file));
+    ASSERT_FALSE(reader.isOpen());
+}
+
+void EmgTester::dpOpenBadDescriptor() {
+    EmgDpFile file;
+    this->writeProduct("dp_baddesc", 0x22, 10, 0, 100, counting, file);
+    // Change the packet descriptor, then recompute the header hash so only the descriptor is wrong
+    FILE* f = ::fopen(file.path, "r+b");
+    ASSERT_NE(nullptr, f);
+    U8 header[Fw::DpContainer::MIN_PACKET_SIZE];
+    ASSERT_EQ(sizeof(header), ::fread(header, 1, sizeof(header), f));
+    header[Fw::DpContainer::Header::PACKET_DESCRIPTOR_OFFSET] ^= 0x40;
+    Utils::HashBuffer hash;
+    Utils::Hash::hash(header, Fw::DpContainer::Header::SIZE, hash);
+    ::memcpy(&header[Fw::DpContainer::HEADER_HASH_OFFSET], hash.getBuffAddr(), HASH_DIGEST_LENGTH);
+    ASSERT_EQ(0, ::fseek(f, 0, SEEK_SET));
+    ASSERT_EQ(sizeof(header), ::fwrite(header, 1, sizeof(header), f));
+    ::fclose(f);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::BAD_HEADER, reader.open(file));
+}
+
+void EmgTester::dpOpenNameMismatch() {
+    EmgDpFile file;
+    this->writeProduct("dp_mismatch", 0x23, 10, 20, 100, counting, file);
+    EmgDpReader reader;
+    // The file is a valid product, but its name says it is another
+    EmgDpFile wrongId = file;
+    wrongId.id = 0x24;
+    ASSERT_EQ(EmgDpStatus::NAME_MISMATCH, reader.open(wrongId));
+    EmgDpFile wrongSeconds = file;
+    wrongSeconds.seconds = 11;
+    ASSERT_EQ(EmgDpStatus::NAME_MISMATCH, reader.open(wrongSeconds));
+    EmgDpFile wrongMicroseconds = file;
+    wrongMicroseconds.microseconds = 21;
+    ASSERT_EQ(EmgDpStatus::NAME_MISMATCH, reader.open(wrongMicroseconds));
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+}
+
+void EmgTester::dpOpenShortFile() {
+    EmgDpFile file;
+    this->writeProduct("dp_short", 0x25, 10, 0, 100, counting, file);
+    EmgDpReader reader;
+    // Cut inside the data, so the header says more data than the file holds
+    ASSERT_EQ(0, ::truncate(file.path, static_cast<off_t>(Fw::DpContainer::DATA_OFFSET + 50)));
+    ASSERT_EQ(EmgDpStatus::SHORT_FILE, reader.open(file));
+    // Cut inside the header
+    ASSERT_EQ(0, ::truncate(file.path, static_cast<off_t>(Fw::DpContainer::Header::SIZE - 1)));
+    ASSERT_EQ(EmgDpStatus::SHORT_FILE, reader.open(file));
+    // Empty
+    ASSERT_EQ(0, ::truncate(file.path, 0));
+    ASSERT_EQ(EmgDpStatus::SHORT_FILE, reader.open(file));
+}
+
+void EmgTester::dpOpenSizeDisagreesWithFile() {
+    EmgDpFile file;
+    this->writeProduct("dp_extra", 0x26, 10, 0, 100, counting, file);
+    // Bytes after the final hash: the header's size is right and the file is longer than it says
+    FILE* f = ::fopen(file.path, "ab");
+    ASSERT_NE(nullptr, f);
+    ::fputc(0, f);
+    ::fclose(f);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::SHORT_FILE, reader.open(file));
+}
+
+void EmgTester::dpOpenTooLarge() {
+    // A sparse file larger than the limit: the header is not even read. ftruncate makes it without writing the bytes.
+    EmgDpFile file;
+    this->writeProduct("dp_big", 0x27, 10, 0, 8, counting, file);
+    const U64 limit = static_cast<U64>(Svc::EmgCfg::MAX_DP_BYTES);
+    ASSERT_EQ(0, ::truncate(file.path, static_cast<off_t>(limit + 1)));
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::TOO_LARGE, reader.open(file));
+    // Exactly the limit is not too large; it fails later, for another reason, because it is not a valid product
+    ASSERT_EQ(0, ::truncate(file.path, static_cast<off_t>(limit)));
+    ASSERT_NE(EmgDpStatus::TOO_LARGE, reader.open(file));
+}
+
+void EmgTester::dpOpenMissingFile() {
+    EmgDpFile file;
+    ::snprintf(file.path, sizeof(file.path), "%s/no_such_product.fdp", this->scratchDir());
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OPEN_FAILED, reader.open(file));
+    ASSERT_FALSE(reader.isOpen());
+}
+
+void EmgTester::dpReadValuesInOrder() {
+    EmgDpFile file;
+    this->writeProduct("dp_values", 0x30, 10, 0, 64, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    U8 b = 0;
+    U16 h = 0;
+    U32 w = 0;
+    U64 d = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU8(b));
+    ASSERT_EQ(counting(0), b);
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU16(h));
+    ASSERT_EQ((static_cast<U16>(counting(1)) << 8) | counting(2), h);
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    ASSERT_EQ(countingU32(3), w);
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU64(d));
+    ASSERT_EQ((static_cast<U64>(countingU32(7)) << 32) | countingU32(11), d);
+    U8 bytes[4];
+    ASSERT_EQ(EmgDpStatus::OK, reader.readBytes(bytes, sizeof(bytes)));
+    ASSERT_EQ(counting(15), bytes[0]);
+    ASSERT_EQ(counting(18), bytes[3]);
+    ASSERT_EQ(64U - 19U, reader.remaining());
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+    ASSERT_EQ(0U, reader.remaining());
+}
+
+void EmgTester::dpReadAcrossChunkBoundaries() {
+    // A product of several chunks, read with a U32 starting at each offset around each boundary
+    const FwSizeType size = 4 * CHUNK_BYTES + 37;
+    EmgDpFile file;
+    this->writeProduct("dp_chunks", 0x31, 10, 0, size, counting, file);
+    for (FwSizeType boundary = CHUNK_BYTES; boundary <= 3 * CHUNK_BYTES; boundary += CHUNK_BYTES) {
+        for (FwSizeType offset = boundary - 5; offset <= boundary + 1; offset++) {
+            EmgDpReader reader;
+            ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+            ASSERT_EQ(EmgDpStatus::OK, reader.skip(offset));
+            U32 value = 0;
+            ASSERT_EQ(EmgDpStatus::OK, reader.readU32(value));
+            ASSERT_EQ(countingU32(offset), value) << "offset " << offset << " around boundary " << boundary;
+            // Everything after it still reads, and the hash still checks out over the whole thing
+            ASSERT_EQ(EmgDpStatus::OK, reader.finish()) << "offset " << offset;
+        }
+    }
+}
+
+void EmgTester::dpReadFloats() {
+    // F32 1.5 is 0x3FC00000 and F64 -2.25 is 0xC002000000000000
+    static const U8 expected[12] = {0x3F, 0xC0, 0x00, 0x00, 0xC0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    struct Fill {
+        static U8 at(FwSizeType i) { return expected[i]; }
+    };
+    EmgDpFile file;
+    this->writeProduct("dp_floats", 0x32, 10, 0, 12, Fill::at, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    F32 single = 0.0F;
+    F64 dbl = 0.0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readF32(single));
+    ASSERT_EQ(1.5F, single);
+    ASSERT_EQ(EmgDpStatus::OK, reader.readF64(dbl));
+    ASSERT_EQ(-2.25, dbl);
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+}
+
+void EmgTester::dpReadPastEnd() {
+    EmgDpFile file;
+    this->writeProduct("dp_past", 0x33, 10, 0, 6, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    U32 w = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    // Two bytes remain, so a four-byte read is refused, and nothing is consumed by the refusal
+    ASSERT_EQ(EmgDpStatus::PAST_END, reader.readU32(w));
+    ASSERT_EQ(2U, reader.remaining());
+    U16 h = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU16(h));
+    ASSERT_EQ(EmgDpStatus::PAST_END, reader.readU8(*reinterpret_cast<U8*>(&h)));
+    ASSERT_EQ(EmgDpStatus::PAST_END, reader.skip(1));
+    // A skip that would pass the end, and one whose size would overflow, are both refused
+    ASSERT_EQ(EmgDpStatus::PAST_END, reader.skip(~static_cast<FwSizeType>(0)));
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+}
+
+void EmgTester::dpSkipAcrossChunks() {
+    const FwSizeType size = 5 * CHUNK_BYTES;
+    EmgDpFile file;
+    this->writeProduct("dp_skip", 0x34, 10, 0, size, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    // A skip of several chunks, then a value, as the legacy "ignore" then "verify" did
+    ASSERT_EQ(EmgDpStatus::OK, reader.skip(3 * CHUNK_BYTES + 7));
+    U32 w = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    ASSERT_EQ(countingU32(3 * CHUNK_BYTES + 7), w);
+    ASSERT_EQ(EmgDpStatus::OK, reader.skip(0));  // a skip of nothing is allowed
+    ASSERT_EQ(size - (3 * CHUNK_BYTES + 11), reader.remaining());
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+}
+
+void EmgTester::dpFinishChecksHash() {
+    EmgDpFile file;
+    this->writeProduct("dp_finish", 0x35, 10, 0, 3 * CHUNK_BYTES + 1, counting, file);
+    // finish() with nothing read checks the whole product on its own
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+    ASSERT_EQ(0U, reader.remaining());
+}
+
+void EmgTester::dpFinishBadHash() {
+    EmgDpFile file;
+    this->writeProduct("dp_baddata", 0x36, 10, 0, 3 * CHUNK_BYTES, counting, file);
+    // Damage one byte in the last chunk of the data. The header is fine, so open() passes.
+    FILE* f = ::fopen(file.path, "r+b");
+    ASSERT_NE(nullptr, f);
+    const long where = static_cast<long>(Fw::DpContainer::DATA_OFFSET + (3 * CHUNK_BYTES) - 3);
+    ASSERT_EQ(0, ::fseek(f, where, SEEK_SET));
+    const int byte = ::fgetc(f);
+    ASSERT_EQ(0, ::fseek(f, where, SEEK_SET));
+    ::fputc(byte ^ 0x80, f);
+    ::fclose(f);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    ASSERT_EQ(EmgDpStatus::BAD_DATA_HASH, reader.finish());
+    // A test that read the front and never reached the damage is not told: the hash is checked at the end
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    U32 w = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    ASSERT_EQ(countingU32(0), w);
+}
+
+void EmgTester::dpFinishAfterPartialRead() {
+    EmgDpFile file;
+    this->writeProduct("dp_partial", 0x37, 10, 0, 2 * CHUNK_BYTES + 100, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    U32 w = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    // finish() reads the rest, so a partly read product still checks as a whole
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+}
+
+void EmgTester::dpLargeProduct() {
+    // Several hundred KiB, far more than the chunk buffer, with values checked at the start, middle and end
+    const FwSizeType size = 400 * 1024 + 13;
+    EmgDpFile file;
+    this->writeProduct("dp_large", 0x38, 10, 0, size, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    ASSERT_EQ(size, reader.dataSize());
+    U32 w = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    ASSERT_EQ(countingU32(0), w);
+    ASSERT_EQ(EmgDpStatus::OK, reader.skip(size / 2 - 4));
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    ASSERT_EQ(countingU32(size / 2), w);
+    ASSERT_EQ(EmgDpStatus::OK, reader.skip(size - (size / 2) - 4 - 4));
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));
+    ASSERT_EQ(countingU32(size - 4), w);
+    ASSERT_EQ(0U, reader.remaining());
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+}
+
+void EmgTester::dpReopenResetsState() {
+    EmgDpFile a, b;
+    this->writeProduct("dp_reopen", 0x39, 10, 0, 40, counting, a);
+    this->writeProduct("dp_reopen", 0x3A, 20, 0, 80, zeros, b);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(a));
+    ASSERT_EQ(EmgDpStatus::OK, reader.skip(30));
+    // Opening another product discards the first completely: its position, its hash and its header
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(b));
+    ASSERT_EQ(0x3AU, reader.id());
+    ASSERT_EQ(80U, reader.remaining());
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+    // A failed open leaves it closed, not holding the previous product
+    EmgDpFile missing;
+    ::snprintf(missing.path, sizeof(missing.path), "%s/nope.fdp", this->scratchDir());
+    ASSERT_EQ(EmgDpStatus::OPEN_FAILED, reader.open(missing));
+    ASSERT_FALSE(reader.isOpen());
+}
+
+void EmgTester::dpEmptyProduct() {
+    // A product with no data: header, hash, hash. finish() has nothing to read and checks the hash of nothing.
+    EmgDpFile file;
+    this->writeProduct("dp_emptydata", 0x3B, 10, 0, 0, zeros, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    ASSERT_EQ(0U, reader.dataSize());
+    U8 b = 0;
+    ASSERT_EQ(EmgDpStatus::PAST_END, reader.readU8(b));
+    ASSERT_EQ(EmgDpStatus::OK, reader.finish());
+}
+
+void EmgTester::dpFindPathTooLong() {
+    // A directory whose name leaves room for the directory but not for the product's file name after it: the path
+    // would be cut short and name another file, so it is refused rather than returned. The name is sized from the
+    // scratch directory and the limit, so the test means the same wherever it runs.
+    const size_t limit = static_cast<size_t>(Svc::EmgCfg::MAX_PATH_LEN);
+    const size_t fileNameLength = 33;  // "Dp_" + three fixed-width fields + ".fdp"
+    char base[256];
+    ::snprintf(base, sizeof(base), "%s/", this->scratchDir());
+    // One character short of fitting "<directory>/<file name>" in a path of `limit` characters including the zero
+    const size_t directoryLength = limit - 1 - 1 - fileNameLength + 1;
+    ASSERT_GT(directoryLength, ::strlen(base));
+    char directory[400];
+    ::memset(directory, 'd', sizeof(directory));
+    ::memcpy(directory, base, ::strlen(base));
+    directory[directoryLength] = '\0';
+    ASSERT_TRUE(::mkdir(directory, 0700) == 0 || errno == EEXIST);
+    char path[600];
+    ::snprintf(path, sizeof(path), "%s/Dp_%08u_%08u_%08u.fdp", directory, 0x40U, 10U, 0U);
+    FILE* f = ::fopen(path, "w");
+    ASSERT_NE(nullptr, f);
+    ::fclose(f);
+    // The directory fits, and the full path does not
+    ASSERT_LT(::strlen(directory) + 1, limit);
+    ASSERT_GE(::strlen(path) + 1, limit);
+    EmgDpFile found;
+    ASSERT_EQ(EmgDpStatus::DIRECTORY_ERROR, emgFindDataProduct(directory, 0x40, Fw::Time(), found));
+    ASSERT_EQ('\0', found.path[0]);
+}
+
+void EmgTester::dpReadFailsWhenFileShrinks() {
+    EmgDpFile file;
+    this->writeProduct("dp_shrink", 0x41, 10, 0, 3 * CHUNK_BYTES, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    // The file loses its tail after it was validated, as a full or failing file system might leave it
+    ASSERT_EQ(0, ::truncate(file.path, static_cast<off_t>(Fw::DpContainer::DATA_OFFSET + 10)));
+    U32 w = 0;
+    ASSERT_EQ(EmgDpStatus::OK, reader.readU32(w));  // still inside what remains
+    ASSERT_EQ(EmgDpStatus::READ_FAILED, reader.skip(2 * CHUNK_BYTES));
+}
+
+void EmgTester::dpFinishFailsWhenFileShrinks() {
+    EmgDpFile file;
+    this->writeProduct("dp_shrink2", 0x42, 10, 0, 3 * CHUNK_BYTES, counting, file);
+    EmgDpReader reader;
+    ASSERT_EQ(EmgDpStatus::OK, reader.open(file));
+    ASSERT_EQ(0, ::truncate(file.path, static_cast<off_t>(Fw::DpContainer::DATA_OFFSET + 10)));
+    // The hash cannot be checked over data that is not there, and that is reported, not passed
+    ASSERT_EQ(EmgDpStatus::READ_FAILED, reader.finish());
+}
+
+// ----------------------------------------------------------------------
+// Data product test API, through the component
+// ----------------------------------------------------------------------
+
+namespace {
+//! A data section of a U32, a string (length then characters), an F64, and two bytes, so the tests can step through
+//! several kinds of value in order
+//! The string's length is a FwSizeStoreType, as F Prime serializes it, so the layout is built from that type's size
+constexpr FwSizeType STRING_LENGTH_BYTES = sizeof(FwSizeStoreType);
+constexpr FwSizeType STRING_OFFSET = 4;                                   //!< after the U32
+constexpr FwSizeType F64_OFFSET = STRING_OFFSET + STRING_LENGTH_BYTES + 5;  //!< after the string "hello"
+constexpr FwSizeType BYTES_OFFSET = F64_OFFSET + 8;                       //!< after the F64
+constexpr FwSizeType PRODUCT_SIZE = BYTES_OFFSET + 2;
+U8 productData(FwSizeType index) {
+    // U32 300, then "hello" with its length in the high bytes first, then an F64 3.14159265358979, then 0xAB 0xCD
+    static const U8 f64[8] = {0x40, 0x09, 0x21, 0xFB, 0x54, 0x44, 0x2D, 0x18};
+    static const U8 text[5] = {'h', 'e', 'l', 'l', 'o'};
+    if (index < 4) {
+        const U8 u32[4] = {0x00, 0x00, 0x01, 0x2C};
+        return u32[index];
+    }
+    if (index < STRING_OFFSET + STRING_LENGTH_BYTES) {
+        // big-endian length 5: every byte is zero but the last
+        return (index == STRING_OFFSET + STRING_LENGTH_BYTES - 1) ? 5U : 0U;
+    }
+    if (index < F64_OFFSET) {
+        return text[index - STRING_OFFSET - STRING_LENGTH_BYTES];
+    }
+    if (index < BYTES_OFFSET) {
+        return f64[index - F64_OFFSET];
+    }
+    return (index == BYTES_OFFSET) ? 0xABU : 0xCDU;
+}
+//! The same bytes as an array, for the checks that take a pointer
+const U8* productBytes() {
+    static U8 bytes[PRODUCT_SIZE];
+    for (FwSizeType i = 0; i < PRODUCT_SIZE; i++) {
+        bytes[i] = productData(i);
+    }
+    return bytes;
+}
+constexpr FwDpIdType API_ID = 0x50;
+}  // namespace
+
+void EmgTester::dpApiFindsAndOpens() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_basic", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_basic", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 70U));
+    ASSERT_EVENTS_SIZE(0);
+    ASSERT_EQ(1U, this->persistent().checksExecuted[Emg_CheckCategory::DATA_PRODUCT]);
+    ASSERT_EQ(0U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+    ASSERT_TRUE(this->component.m_dpReader.isOpen());
+}
+
+void EmgTester::dpApiWaitsForLateProduct() {
+    this->configureFresh();
+    this->clearHistory();
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_late", this->scratchDir());
+    // The directory exists before the product does, as the DP directory does in a deployment
+    (void)::mkdir(directory, 0700);
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    // The product is written by another thread while the test waits, as DpWriter writes it
+    std::thread writer([this]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        EmgDpFile file;
+        this->writeProduct("api_late", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    });
+    const bool found = this->component.verifyDpExists(API_ID, Fw::Time(), 3000U, 71U);
+    writer.join();
+    ASSERT_TRUE(found);
+    ASSERT_EVENTS_SIZE(0);
+}
+
+void EmgTester::dpApiNotFound() {
+    this->configureFresh();
+    this->clearHistory();
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_none", this->scratchDir());
+    (void)::mkdir(directory, 0700);
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_FALSE(this->component.verifyDpExists(API_ID, Fw::Time(), SHORT_WAIT_MS, 72U));
+    ASSERT_EVENTS_DpCheckFailed_SIZE(1);
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::NOT_FOUND, 0U);
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::DATA_PRODUCT, static_cast<U32>(API_ID), 72U);
+    ASSERT_FALSE(this->component.m_dpReader.isOpen());
+}
+
+void EmgTester::dpApiNotConfigured() {
+    this->configureFresh();
+    this->clearHistory();
+    ASSERT_FALSE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 73U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::NOT_CONFIGURED, 0U);
+    ASSERT_FALSE(this->component.verifyDpAbsent(API_ID, Fw::Time(), NO_WAIT_MS, 74U));
+    ASSERT_EQ(2U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+}
+
+void EmgTester::dpApiTimeNotBefore() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_time", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_time", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    // A product from before the time asked for is not the one wanted
+    ASSERT_FALSE(this->component.verifyDpExists(API_ID, Fw::Time(101, 0), NO_WAIT_MS, 75U));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(100, 0), NO_WAIT_MS, 76U));
+}
+
+void EmgTester::dpApiAbsentPasses() {
+    this->configureFresh();
+    this->clearHistory();
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_absent", this->scratchDir());
+    (void)::mkdir(directory, 0700);
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpAbsent(API_ID, Fw::Time(), SHORT_WAIT_MS, 77U));
+    ASSERT_EVENTS_SIZE(0);
+    ASSERT_EQ(1U, this->persistent().checksExecuted[Emg_CheckCategory::DATA_PRODUCT]);
+}
+
+void EmgTester::dpApiAbsentFailsWhenPresent() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_present", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_present", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_FALSE(this->component.verifyDpAbsent(API_ID, Fw::Time(), NO_WAIT_MS, 78U));
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::DATA_PRODUCT, static_cast<U32>(API_ID), 78U);
+    // A product with a different id does not count
+    ASSERT_TRUE(this->component.verifyDpAbsent(API_ID + 1, Fw::Time(), NO_WAIT_MS, 79U));
+}
+
+void EmgTester::dpApiHeaderChecks() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_header", API_ID, 1234, 5678, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_header", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 80U));
+    ASSERT_TRUE(this->component.dpExpectPriority(7U, 81U));
+    ASSERT_TRUE(this->component.dpExpectTime(Fw::Time(1234, 5678), 82U));
+    ASSERT_TRUE(this->component.dpExpectDataSize(PRODUCT_SIZE, 83U));
+    ASSERT_EVENTS_SIZE(0);
+    // A wrong header value fails, and a failure closes the product
+    ASSERT_FALSE(this->component.dpExpectPriority(8U, 84U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::VALUE_MISMATCH, 0U);
+    ASSERT_FALSE(this->component.m_dpReader.isOpen());
+}
+
+void EmgTester::dpApiValuesInOrder() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_values", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_values", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 85U));
+    ASSERT_TRUE(this->component.dpExpect<U32>(300U, 86U));
+    ASSERT_TRUE(this->component.dpExpectString("hello", 87U));
+    ASSERT_TRUE(this->component.dpExpectNear<F64>(3.14159265358979, 0.0000001, 88U));
+    ASSERT_TRUE(this->component.dpExpect<U8>(0xAB, 89U));
+    ASSERT_TRUE(this->component.dpExpect<U8>(0xCD, 90U));
+    ASSERT_TRUE(this->component.dpEnd(91U));
+    ASSERT_EVENTS_SIZE(0);
+    ASSERT_EQ(0U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+    ASSERT_FALSE(this->component.m_dpReader.isOpen());  // closed by dpEnd
+}
+
+void EmgTester::dpApiNearAndBytes() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_near", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_near", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 92U));
+    ASSERT_TRUE(this->component.dpSkip(F64_OFFSET, 93U));
+    // Too far from the value to pass
+    ASSERT_FALSE(this->component.dpExpectNear<F64>(3.2, 0.01, 94U));
+    // The product is closed by the failure, so a bytes check cannot run from the wrong place
+    ASSERT_FALSE(this->component.dpExpectBytes(&productBytes()[BYTES_OFFSET], 2, 95U));
+    ASSERT_EVENTS_DpCheckFailed_SIZE(2);
+    // Open again and check the last two bytes as bytes
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 96U));
+    ASSERT_TRUE(this->component.dpSkip(BYTES_OFFSET, 97U));
+    ASSERT_TRUE(this->component.dpExpectBytes(&productBytes()[BYTES_OFFSET], 2, 98U));
+    ASSERT_TRUE(this->component.dpEnd(99U));
+}
+
+void EmgTester::dpApiStringMatches() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_str", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_str", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 100U));
+    ASSERT_TRUE(this->component.dpSkip(STRING_OFFSET, 101U));
+    ASSERT_TRUE(this->component.dpExpectString("hello", 102U));
+    ASSERT_EQ(0U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+}
+
+void EmgTester::dpApiStringMismatch() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_str2", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_str2", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    // Same length, different characters
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 103U));
+    ASSERT_TRUE(this->component.dpSkip(STRING_OFFSET, 104U));
+    ASSERT_FALSE(this->component.dpExpectString("world", 105U));
+    // A different length
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 106U));
+    ASSERT_TRUE(this->component.dpSkip(STRING_OFFSET, 107U));
+    ASSERT_FALSE(this->component.dpExpectString("hi", 108U));
+    ASSERT_EQ(2U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+}
+
+void EmgTester::dpApiValueMismatchClosesProduct() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_mismatch", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_mismatch", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 109U));
+    ASSERT_FALSE(this->component.dpExpect<U32>(301U, 110U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::VALUE_MISMATCH, 4U);
+    // The next value would have been right, but the position is no longer known to the test, so it is not read
+    ASSERT_FALSE(this->component.dpExpectString("hello", 111U));
+    ASSERT_EQ(2U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+}
+
+void EmgTester::dpApiEndRequiresAllConsumed() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_unconsumed", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_unconsumed", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 112U));
+    ASSERT_TRUE(this->component.dpExpect<U32>(300U, 113U));
+    // The rest was not read or skipped, which is a value the test did not account for
+    ASSERT_FALSE(this->component.dpEnd(114U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::NOT_CONSUMED, 4U);
+}
+
+void EmgTester::dpApiEndChecksHash() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_hash", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    // Damage a data byte; the header is still fine
+    FILE* f = ::fopen(file.path, "r+b");
+    ASSERT_NE(nullptr, f);
+    const long where = static_cast<long>(Fw::DpContainer::DATA_OFFSET + BYTES_OFFSET);
+    ASSERT_EQ(0, ::fseek(f, where, SEEK_SET));
+    const int byte = ::fgetc(f);
+    ASSERT_EQ(0, ::fseek(f, where, SEEK_SET));
+    ::fputc(byte ^ 0x01, f);
+    ::fclose(f);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_hash", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 115U));
+    ASSERT_TRUE(this->component.dpSkip(PRODUCT_SIZE, 116U));
+    // Every value could pass, and the product is still bad, which only the hash at the end can show
+    ASSERT_FALSE(this->component.dpEnd(117U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::BAD_DATA_HASH, static_cast<U32>(PRODUCT_SIZE));
+}
+
+void EmgTester::dpApiCheckWhole() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_whole", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_whole", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 118U));
+    ASSERT_TRUE(this->component.dpCheckWhole(119U));
+    ASSERT_FALSE(this->component.m_dpReader.isOpen());
+    // With nothing open, there is nothing to check
+    ASSERT_FALSE(this->component.dpCheckWhole(120U));
+}
+
+void EmgTester::dpApiSkipThenValue() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_skipval", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_skipval", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 121U));
+    // As the earlier "ignore" then "verify" did: pass over the first values, check a later one, account for the rest
+    ASSERT_TRUE(this->component.dpSkip(F64_OFFSET, 122U));
+    ASSERT_TRUE(this->component.dpExpectNear<F64>(3.14159265358979, 0.0000001, 123U));
+    ASSERT_TRUE(this->component.dpSkip(2, 124U));
+    ASSERT_TRUE(this->component.dpEnd(125U));
+}
+
+void EmgTester::dpApiPastEnd() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_pastend", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_pastend", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 126U));
+    ASSERT_TRUE(this->component.dpSkip(PRODUCT_SIZE - 1, 127U));
+    ASSERT_FALSE(this->component.dpExpect<U32>(0U, 128U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::PAST_END, static_cast<U32>(PRODUCT_SIZE - 1));
+}
+
+void EmgTester::dpApiNoProductOpen() {
+    this->configureFresh();
+    this->clearHistory();
+    // Every value check with no product open fails cleanly and says why, rather than reading from nowhere
+    ASSERT_FALSE(this->component.dpExpect<U32>(1U, 130U));
+    ASSERT_FALSE(this->component.dpExpectString("x", 131U));
+    ASSERT_FALSE(this->component.dpExpectBytes(productBytes(), 1, 132U));
+    ASSERT_FALSE(this->component.dpSkip(1, 133U));
+    ASSERT_FALSE(this->component.dpEnd(134U));
+    ASSERT_FALSE(this->component.dpExpectPriority(1U, 135U));
+    ASSERT_FALSE(this->component.dpExpectTime(Fw::Time(), 136U));
+    ASSERT_FALSE(this->component.dpExpectDataSize(1, 137U));
+    ASSERT_EQ(8U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+}
+
+void EmgTester::dpApiOpenReplacesPrevious() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile a, b;
+    this->writeProduct("api_replace", API_ID, 100, 0, PRODUCT_SIZE, productData, a);
+    this->writeProduct("api_replace", API_ID + 1, 200, 0, PRODUCT_SIZE, productData, b);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_replace", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 138U));
+    ASSERT_TRUE(this->component.dpSkip(10, 139U));
+    // Opening another discards the position in the first
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID + 1, Fw::Time(), NO_WAIT_MS, 140U));
+    ASSERT_TRUE(this->component.dpExpect<U32>(300U, 141U));
+    // And a failed find leaves nothing open
+    ASSERT_FALSE(this->component.verifyDpExists(API_ID + 9, Fw::Time(), NO_WAIT_MS, 142U));
+    ASSERT_FALSE(this->component.m_dpReader.isOpen());
+}
+
+void EmgTester::dpApiClosedAtCleanup() {
+    this->configureFresh();
+    EmgDpFile file;
+    this->writeProduct("api_cleanup", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_cleanup", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 143U));
+    ASSERT_TRUE(this->component.m_dpReader.isOpen());
+    this->component.cleanup();
+    ASSERT_FALSE(this->component.m_dpReader.isOpen());
+}
+
+void EmgTester::dpApiOffsetReported() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_offset", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_offset", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 144U));
+    ASSERT_TRUE(this->component.dpExpect<U32>(300U, 145U));
+    ASSERT_TRUE(this->component.dpExpectString("hello", 146U));
+    // The failure is at the F64, whose value ends after the U32 and the string, and the report says so
+    ASSERT_FALSE(this->component.dpExpectNear<F64>(0.0, 0.1, 147U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::VALUE_MISMATCH, static_cast<U32>(F64_OFFSET + 8U));
+}
+
+void EmgTester::dpApiCountedInCategory() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_count", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_count", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 148U));
+    ASSERT_TRUE(this->component.dpExpect<U32>(300U, 149U));
+    ASSERT_FALSE(this->component.dpExpect<U32>(1U, 150U));
+    // Other categories are untouched, and this one is in persistent state with a valid CRC
+    ASSERT_EQ(3U, this->persistent().checksExecuted[Emg_CheckCategory::DATA_PRODUCT]);
+    ASSERT_EQ(1U, this->persistent().checksFailed[Emg_CheckCategory::DATA_PRODUCT]);
+    ASSERT_EQ(0U, this->persistent().checksExecuted[Emg_CheckCategory::EVENT]);
+    ASSERT_TRUE(this->persistent().isIntact());
+}
+
+void EmgTester::dpApiConfigureTooLong() {
+    this->configureFresh();
+    char longPath[Svc::EmgCfg::MAX_PATH_LEN + 8];
+    ::memset(longPath, 'p', sizeof(longPath) - 1);
+    longPath[sizeof(longPath) - 1] = '\0';
+    ASSERT_FALSE(this->component.configureDataProducts(longPath));
+    // Left empty, not cut short to another directory
+    ASSERT_FALSE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 151U));
+    longPath[Svc::EmgCfg::MAX_PATH_LEN - 1] = '\0';
+    ASSERT_TRUE(this->component.configureDataProducts(longPath));
+}
+
+void EmgTester::dpApiMacros() {
+    this->configureFresh();
+    this->clearHistory();
+    EmgDpFile file;
+    this->writeProduct("api_macros", API_ID, 100, 0, PRODUCT_SIZE, productData, file);
+    char directory[256];
+    ::snprintf(directory, sizeof(directory), "%s/api_macros", this->scratchDir());
+    ASSERT_TRUE(this->component.configureDataProducts(directory));
+    const U32 here = static_cast<U32>(__LINE__) + 1U;
+    ASSERT_FALSE(EMG_VERIFY_DP_EXISTS(this->component, API_ID + 3, Fw::Time(), NO_WAIT_MS));
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::DATA_PRODUCT, static_cast<U32>(API_ID + 3), here);
+    ASSERT_TRUE(EMG_VERIFY_DP_EXISTS(this->component, API_ID, Fw::Time(), NO_WAIT_MS));
+    ASSERT_TRUE(EMG_DP_EXPECT(this->component, U32, 300U));
+    ASSERT_TRUE(this->component.dpSkip(PRODUCT_SIZE - 4, 152U));
+    ASSERT_TRUE(EMG_DP_END(this->component));
+    ASSERT_TRUE(EMG_VERIFY_DP_ABSENT(this->component, API_ID + 4, Fw::Time(), NO_WAIT_MS));
+}
+
+void EmgTester::dpApiDirectoryUnreadable() {
+    this->configureFresh();
+    this->clearHistory();
+    // A directory that does not exist cannot be searched, and absence cannot be shown from it
+    ASSERT_TRUE(this->component.configureDataProducts("/no/such/dp/directory"));
+    ASSERT_FALSE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 153U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::DIRECTORY_ERROR, 0U);
+    ASSERT_FALSE(this->component.verifyDpAbsent(API_ID, Fw::Time(), NO_WAIT_MS, 154U));
+    ASSERT_EVENTS_DpCheckFailed(1, static_cast<U32>(API_ID), Emg_DpProblem::DIRECTORY_ERROR, 0U);
+}
+
+// ----------------------------------------------------------------------
+// Run log
+// ----------------------------------------------------------------------
+
+namespace {
+
+//! Everything in a file, as text; empty if it cannot be read
+void readWhole(const char* path, char* text, FwSizeType size) {
+    text[0] = '\0';
+    FILE* file = ::fopen(path, "r");
+    if (file == nullptr) {
+        return;
+    }
+    const size_t got = ::fread(text, 1, static_cast<size_t>(size) - 1, file);
+    text[got] = '\0';
+    ::fclose(file);
+}
+
+//! The path of the log a test run wrote, when the clock reads zero as it does in these tests
+void logPath(const char* directory, char* path, FwSizeType size) {
+    ASSERT_TRUE(Svc::EmgLog::pathFor(directory, 0U, path, size));
+}
+
+constexpr FwSizeType LOG_TEXT_SIZE = 16 * 1024;
+
+}  // namespace
+
+//! A directory for one test's logs, so a test never sees another's
+#define LOG_DIRECTORY(name, directory, size) \
+    ::snprintf(directory, static_cast<size_t>(size), "%s/%s", this->scratchDir(), name)
+
+void EmgTester::logPathFits() {
+    char path[64];
+    ASSERT_TRUE(EmgLog::pathFor("/tmp/x", 1234U, path, sizeof(path)));
+    ASSERT_STREQ("/tmp/x/emg_1234.log", path);
+}
+
+void EmgTester::logPathTooLong() {
+    char path[16];
+    // A path cut short would name another file
+    ASSERT_FALSE(EmgLog::pathFor("/tmp/some_directory", 1U, path, sizeof(path)));
+    ASSERT_TRUE(EmgLog::pathFor("/tmp", 1U, path, sizeof(path)));
+}
+
+void EmgTester::logWritesTimestampedLines() {
+    char directory[256];
+    LOG_DIRECTORY("log_basic", directory, sizeof(directory));
+    EmgLog log;
+    ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 11U));
+    ASSERT_TRUE(log.isOpen());
+    ASSERT_EQ(EmgLogStatus::OK, log.write(Fw::Time(5, 6), "first"));
+    ASSERT_EQ(EmgLogStatus::OK, log.write(Fw::Time(7, 123456), "second"));
+    // Flushed as written: readable while the file is still open
+    char path[256];
+    ASSERT_TRUE(EmgLog::pathFor(directory, 11U, path, sizeof(path)));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_STREQ("5.000006 first\n7.123456 second\n", text);
+    ASSERT_EQ(::strlen(text), log.bytesWritten());
+}
+
+void EmgTester::logAppendsOnReopen() {
+    char directory[256];
+    LOG_DIRECTORY("log_append", directory, sizeof(directory));
+    {
+        EmgLog log;
+        ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 12U));
+        ASSERT_EQ(EmgLogStatus::OK, log.write(Fw::Time(1, 0), "before"));
+    }
+    EmgLog log;
+    ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 12U));
+    // The size already in the file counts toward the cap
+    ASSERT_EQ(::strlen("1.000000 before\n"), log.bytesWritten());
+    ASSERT_EQ(EmgLogStatus::OK, log.write(Fw::Time(2, 0), "after"));
+    char path[256];
+    ASSERT_TRUE(EmgLog::pathFor(directory, 12U, path, sizeof(path)));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_STREQ("1.000000 before\n2.000000 after\n", text);
+}
+
+void EmgTester::logTruncatesLongLine() {
+    char directory[256];
+    LOG_DIRECTORY("log_long", directory, sizeof(directory));
+    EmgLog log;
+    ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 13U));
+    char longText[1024];
+    ::memset(longText, 'x', sizeof(longText) - 1);
+    longText[sizeof(longText) - 1] = '\0';
+    ASSERT_EQ(EmgLogStatus::OK, log.write(Fw::Time(0, 0), longText));
+    char path[256];
+    ASSERT_TRUE(EmgLog::pathFor(directory, 13U, path, sizeof(path)));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    const FwSizeType length = ::strlen(text);
+    // The whole line, newline included, is within the limit, and it says it was cut
+    ASSERT_EQ(static_cast<FwSizeType>(Svc::EmgCfg::MAX_LOG_LINE) - 1, length);
+    ASSERT_EQ('\n', text[length - 1]);
+    ASSERT_EQ(0, ::strncmp(&text[length - 4], "...", 3));
+}
+
+void EmgTester::logStopsAtCap() {
+    char directory[256];
+    LOG_DIRECTORY("log_cap", directory, sizeof(directory));
+    EmgLog log;
+    ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 14U));
+    char text[200];
+    ::memset(text, 'y', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    U32 lines = 0;
+    EmgLogStatus status = EmgLogStatus::OK;
+    // Bounded: the cap is reached in far fewer lines than this
+    while ((status == EmgLogStatus::OK) && (lines < 100000U)) {
+        status = log.write(Fw::Time(1, 0), text);
+        lines++;
+    }
+    ASSERT_EQ(EmgLogStatus::FULL, status);
+    // Later lines are dropped, and said to be, without reporting the limit again
+    ASSERT_EQ(EmgLogStatus::DROPPED, log.write(Fw::Time(1, 0), text));
+    ASSERT_EQ(EmgLogStatus::DROPPED, log.write(Fw::Time(1, 0), text));
+    ASSERT_LE(log.bytesWritten(), static_cast<FwSizeType>(Svc::EmgCfg::MAX_LOG_BYTES));
+    char path[256];
+    ASSERT_TRUE(EmgLog::pathFor(directory, 14U, path, sizeof(path)));
+    struct stat info;
+    ASSERT_EQ(0, ::stat(path, &info));
+    ASSERT_EQ(static_cast<FwSizeType>(info.st_size), log.bytesWritten());
+    // A reopened full file is still full: the size is read back, and one more line is refused
+    log.close();
+    ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 14U));
+    ASSERT_EQ(EmgLogStatus::OK, log.write(Fw::Time(1, 0), "x"));
+}
+
+void EmgTester::logNotOpenRefuses() {
+    EmgLog log;
+    ASSERT_FALSE(log.isOpen());
+    ASSERT_EQ(EmgLogStatus::NOT_OPEN, log.write(Fw::Time(), "nothing"));
+}
+
+void EmgTester::logOpenFailures() {
+    EmgLog log;
+    char longDirectory[Svc::EmgCfg::MAX_PATH_LEN + 8];
+    ::memset(longDirectory, 'd', sizeof(longDirectory) - 1);
+    longDirectory[sizeof(longDirectory) - 1] = '\0';
+    ASSERT_EQ(EmgLogStatus::PATH_TOO_LONG, log.open(longDirectory, 1U));
+
+    // A directory that cannot be made: its parent is a file
+    char file[256];
+    this->writeFile("log_not_a_directory", "x", file, sizeof(file));
+    char under[300];
+    ::snprintf(under, sizeof(under), "%s/child", file);
+    ASSERT_EQ(EmgLogStatus::DIRECTORY_FAILED, log.open(under, 1U));
+
+    // A file that cannot be opened: the name is taken by a directory
+    char directory[256];
+    LOG_DIRECTORY("log_taken", directory, sizeof(directory));
+    char path[256];
+    ASSERT_TRUE(EmgLog::pathFor(directory, 3U, path, sizeof(path)));
+    (void)::mkdir(directory, 0700);
+    (void)::mkdir(path, 0700);
+    ASSERT_EQ(EmgLogStatus::OPEN_FAILED, log.open(directory, 3U));
+    ASSERT_FALSE(log.isOpen());
+}
+
+void EmgTester::logWriteFailureClosesLog() {
+#ifdef __linux__
+    // /dev/full accepts the open and refuses every write
+    EmgLog log;
+    ASSERT_EQ(EmgLogStatus::OK, log.openPath("/dev/full"));
+    ASSERT_EQ(EmgLogStatus::WRITE_FAILED, log.write(Fw::Time(1, 0), "lost"));
+    ASSERT_FALSE(log.isOpen());
+    ASSERT_EQ(EmgLogStatus::NOT_OPEN, log.write(Fw::Time(1, 0), "again"));
+#else
+    GTEST_SKIP() << "needs /dev/full";
+#endif
+}
+
+void EmgTester::logCloseIsSafe() {
+    EmgLog log;
+    log.close();
+    char directory[256];
+    LOG_DIRECTORY("log_close", directory, sizeof(directory));
+    ASSERT_EQ(EmgLogStatus::OK, log.open(directory, 15U));
+    log.close();
+    log.close();
+    ASSERT_FALSE(log.isOpen());
+    ASSERT_EQ(0U, log.bytesWritten());
+}
+
+// ---- through the component ----
+
+void EmgTester::logOffByDefault() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    char directory[256];
+    LOG_DIRECTORY("log_off", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    ASSERT_EQ(0U, this->persistent().logEnabled);
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    struct stat info;
+    ASSERT_NE(0, ::stat(path, &info));
+}
+
+void EmgTester::logEnableCommand() {
+    this->configureFresh();
+    this->clearHistory();
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    ASSERT_CMD_RESPONSE(0, Emg::OPCODE_SET_LOG_ENABLED, CMD_SEQ, Fw::CmdResponse::OK);
+    ASSERT_EVENTS_LogEnabledSet_SIZE(1);
+    ASSERT_EVENTS_LogEnabledSet(0, Fw::Enabled::ENABLED);
+    ASSERT_EQ(1U, this->persistent().logEnabled);
+    ASSERT_TRUE(this->persistent().isIntact());
+}
+
+void EmgTester::logEnableCommandDisable() {
+    this->configureFresh();
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->clearHistory();
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::DISABLED);
+    this->dispatch();
+    ASSERT_EVENTS_LogEnabledSet(0, Fw::Enabled::DISABLED);
+    ASSERT_EQ(0U, this->persistent().logEnabled);
+}
+
+void EmgTester::logRunWritesResults() {
+    char directory[256];
+    this->runLogged("log_run", "fixtureA 1-3\n", 0, directory, sizeof(directory));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_NE(nullptr, ::strstr(text, " run started at control file line 1, test 0\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " suite fixtureA started: line 1, 3 tests\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " test passed: suite line 1, test 1, 1 checks\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " test passed: suite line 1, test 2, 0 checks\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " test FAILED: suite line 1, test 3, 1 checks, 1 failed\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " suite fixtureA result: 3 run, 1 failed\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " run finished: 3 tests, 1 failed checks\n"));
+    // The log is closed when the run ends
+    ASSERT_FALSE(this->component.m_log.isOpen());
+}
+
+void EmgTester::logVerbosityZero() {
+    char directory[256];
+    this->runLogged("log_v0", "fixtureA 1-3\n", 0, directory, sizeof(directory));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_EQ(nullptr, ::strstr(text, "test started"));
+    ASSERT_EQ(nullptr, ::strstr(text, "check failed"));
+    ASSERT_EQ(nullptr, ::strstr(text, "check passed"));
+}
+
+void EmgTester::logVerbosityOne() {
+    char directory[256];
+    this->runLogged("log_v1", "fixtureA 1-3\n", 1, directory, sizeof(directory));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_NE(nullptr, ::strstr(text, " test started: suite line 1, test 3\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " check failed: EVENT id 0x7fff at line "));
+    ASSERT_EQ(nullptr, ::strstr(text, "check passed"));
+}
+
+void EmgTester::logVerbosityTwo() {
+    char directory[256];
+    this->runLogged("log_v2", "fixtureA 1\n", 2, directory, sizeof(directory));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_NE(nullptr, ::strstr(text, " check passed: EVENT id 0x7002 at line "));
+}
+
+void EmgTester::logNotConfigured() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    // The run goes on without a log
+    ASSERT_EVENTS_LogFileFailed_SIZE(1);
+    ASSERT_EVENTS_LogFileFailed(0, Emg_LogProblem::NOT_CONFIGURED);
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    ASSERT_EVENTS_RunFinished(0, 1U, 0U, false);
+}
+
+void EmgTester::logDirectoryUnusable() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    // Its parent is a file, so it cannot be created
+    char file[256];
+    this->writeFile("log_blocked", "x", file, sizeof(file));
+    char under[300];
+    ::snprintf(under, sizeof(under), "%s/logs", file);
+    ASSERT_TRUE(this->component.configureLog(under));
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_EVENTS_LogFileFailed(0, Emg_LogProblem::DIRECTORY_FAILED);
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    ASSERT_EVENTS_RunFinished(0, 1U, 0U, false);
+
+    // The two other ways the open can fail are reported as they are
+    char longDirectory[Svc::EmgCfg::MAX_PATH_LEN];
+    ::memset(longDirectory, 'd', sizeof(longDirectory) - 1);
+    longDirectory[sizeof(longDirectory) - 1] = '\0';
+    ASSERT_TRUE(this->component.configureLog(longDirectory));
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_EVENTS_LogFileFailed(0, Emg_LogProblem::PATH_TOO_LONG);
+    // START is refused while a run is going, so let this one end
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    char directory[256];
+    LOG_DIRECTORY("log_taken2", directory, sizeof(directory));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    (void)::mkdir(directory, 0700);
+    (void)::mkdir(path, 0700);
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->clearHistory();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_EVENTS_LogFileFailed(0, Emg_LogProblem::OPEN_FAILED);
+}
+
+void EmgTester::logResumeAppends() {
+    this->allocator.m_reportRecoverable = true;
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 1-3\n");
+    char directory[256];
+    LOG_DIRECTORY("log_resume", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    this->tick();  // test 1 ran
+    this->component.setResetExpected(true);
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 1-3\n");
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 3U * TICKS_PER_TEST));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    // One file holds the whole run across the reset: the start, the resume, and the end
+    ASSERT_NE(nullptr, ::strstr(text, " run started at control file line 1, test 0\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " test passed: suite line 1, test 1,"));
+    ASSERT_NE(nullptr, ::strstr(text, " resumed after an expected reset\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " run started at control file line 1, test 2\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " run finished: "));
+}
+
+void EmgTester::logSuiteLine() {
+    this->configureFresh();
+    char directory[256];
+    LOG_DIRECTORY("log_suite_line", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->configureRunnerWith("fixtureA 2\n");
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    this->component.logLine("a note from a test, 100% literal %s %n");
+    // Nothing is written once the run ends and the log is closed
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    this->component.logLine("after the run");
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    // The text is not a format: its conversions come out as written
+    ASSERT_NE(nullptr, ::strstr(text, " a note from a test, 100% literal %s %n\n"));
+    ASSERT_EQ(nullptr, ::strstr(text, "after the run"));
+}
+
+void EmgTester::logEnableDuringRun() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\nfixtureB 2\n");
+    char directory[256];
+    LOG_DIRECTORY("log_during", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    this->tick();  // first test ran, now waiting
+    ASSERT_EQ(Emg_RunnerState::WAITING, this->component.m_runnerState);
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    ASSERT_TRUE(this->component.m_log.isOpen());
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    // Only what happened after it was turned on
+    ASSERT_NE(nullptr, ::strstr(text, " suite fixtureB started"));
+    ASSERT_EQ(nullptr, ::strstr(text, " run started"));
+}
+
+void EmgTester::logDisableClosesLog() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\nfixtureB 2\n");
+    char directory[256];
+    LOG_DIRECTORY("log_disable", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->component.m_log.isOpen());
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::DISABLED);
+    this->dispatch();
+    ASSERT_FALSE(this->component.m_log.isOpen());
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_EQ(nullptr, ::strstr(text, "run finished"));
+}
+
+void EmgTester::logFullEvent() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    char directory[256];
+    LOG_DIRECTORY("log_fullevent", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    this->clearHistory();
+    char text[200];
+    ::memset(text, 'z', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    // A suite that logs without end is held to the file size limit, and the limit is reported once
+    for (U32 i = 0; i < 20000U; i++) {
+        this->component.logLine(text);
+    }
+    ASSERT_EVENTS_LogFileFailed_SIZE(1);
+    ASSERT_EVENTS_LogFileFailed(0, Emg_LogProblem::FULL);
+    ASSERT_LE(this->component.m_log.bytesWritten(), static_cast<FwSizeType>(Svc::EmgCfg::MAX_LOG_BYTES));
+}
+
+void EmgTester::logPersistentRange() {
+    EmgPersistentState good;
+    good.initialize();
+    ASSERT_TRUE(good.isInRange());
+    ASSERT_EQ(0U, good.logEnabled);
+    EmgPersistentState bad = good;
+    bad.logEnabled = 2U;
+    ASSERT_FALSE(bad.isInRange());
+    bad.logEnabled = 1U;
+    ASSERT_TRUE(bad.isInRange());
+}
+
+void EmgTester::logNewRunNewFile() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    char directory[256];
+    LOG_DIRECTORY("log_newrun", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    for (U32 run = 0; run < 2U; run++) {
+        this->sendCmd_START(INSTANCE, CMD_SEQ);
+        this->dispatch();
+        ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+        // Idle again for the next run
+        this->component.m_runnerState = Emg_RunnerState::IDLE;
+        ASSERT_EQ(0U, this->persistent().runInProgress);
+    }
+    // The clock does not move in this test, so both runs name the same file and the second adds to it
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    const char* first = ::strstr(text, " run started");
+    ASSERT_NE(nullptr, first);
+    ASSERT_NE(nullptr, ::strstr(first + 1, " run started"));
+}
+
+void EmgTester::logDpFailureLogged() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    char directory[256];
+    LOG_DIRECTORY("log_dp", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_VERBOSITY(INSTANCE, CMD_SEQ, 1U);
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_FALSE(this->component.verifyDpExists(0x66, Fw::Time(), NO_WAIT_MS, 5U));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_NE(nullptr, ::strstr(text, " data product 0x66 check failed: NOT_CONFIGURED at data offset 0\n"));
+    ASSERT_NE(nullptr, ::strstr(text, " check failed: DATA_PRODUCT id 0x66 at line 5\n"));
+}
+
+void EmgTester::logFailRunLogged() {
+    this->configureFresh();
+    this->configureRunnerWith("noSuchSuite all\n");
+    char directory[256];
+    LOG_DIRECTORY("log_fail", directory, sizeof(directory));
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 2U * TICKS_PER_TEST));
+    char path[256];
+    logPath(directory, path, sizeof(path));
+    char text[LOG_TEXT_SIZE];
+    readWhole(path, text, sizeof(text));
+    ASSERT_NE(nullptr, ::strstr(text, " suite noSuchSuite failed to load: FILE_NOT_FOUND\n"));
+}
+
+void EmgTester::runLogged(const char* directoryName, const char* plan, U8 verbosity, char* directory,
+                          FwSizeType directorySize) {
+    this->configureFresh();
+    this->configureRunnerWith(plan);
+    LOG_DIRECTORY(directoryName, directory, directorySize);
+    ASSERT_TRUE(this->component.configureLog(directory));
+    this->sendCmd_SET_VERBOSITY(INSTANCE, CMD_SEQ, verbosity);
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->dispatch();
+    this->dispatch();
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, 4U * TICKS_PER_TEST));
 }
 
 // ----------------------------------------------------------------------
