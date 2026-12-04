@@ -396,8 +396,13 @@ Not provided in this version:
   (GCC, in Docker). Linux GCC runs the log write-failure test, which writes to `/dev/full`; macOS skips it. The
   control file test for an unreadable file skips when run as root, as in Docker. The integration tests (9) pass on
   macOS and on Linux aarch64, where `demoSuite.so` is loaded with `dlopen` and the demo's data products and run log
-  are checked end to end. Linux x86_64 has not been run for the data product and run log work.
-- The VxWorks calls (section 5) have not been compiled.
+  are checked end to end. They also pass on Linux x86_64 (GCC, Docker under emulation on Apple Silicon): 9 of 9.
+- Reset and resume. The `emg-test` deployment maps EMG's state to a file and connects `resetRequest` to a demo component
+  that ends the process; `run-reset-native.sh` starts it again. On macOS, a suite whose second test requests a reset
+  resumes at the third, reports `ResumedAfterReset` as expected, and finishes with no error. Not run on Linux.
+- The VxWorks calls (section 5) have not been compiled. They were checked by reading against calls in earlier VxWorks
+  flight code that does the same: open, `loadModule` with all symbols, close, `unldByNameAndPath`, and
+  `symFindByNameAndType` on the system symbol table for a text symbol. Their arguments, types and error tests agree.
 - Coverage. Lines are 97.6% and functions 98.3% on Linux GCC, and branches are 87.6%, below the 95% target. Clang on
   macOS counts branches differently and reports 54.9%, so the figure to use is GCC's. The branches not taken have not
   been itemised.
