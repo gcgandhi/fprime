@@ -45,12 +45,12 @@ class EmgCmdTracker {
     U32 unmatched() const;
 
   private:
-    bool m_armed;                 //!< a command is being waited on
-    bool m_received;              //!< its response has arrived
-    U32 m_context;                //!< context of the command waited on
-    FwOpcodeType m_opcode;        //!< opcode of the command waited on
-    Fw::CmdResponse m_response;   //!< the response, once received
-    U32 m_unmatched;              //!< responses that answered nothing
+    bool m_armed;                //!< a command is being waited on
+    bool m_received;             //!< its response has arrived
+    U32 m_context;               //!< context of the command waited on
+    FwOpcodeType m_opcode;       //!< opcode of the command waited on
+    Fw::CmdResponse m_response;  //!< the response, once received
+    U32 m_unmatched;             //!< responses that answered nothing
     mutable Os::Mutex m_lock;
 };
 

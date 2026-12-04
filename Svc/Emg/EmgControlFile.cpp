@@ -86,7 +86,7 @@ EmgControlFileStatus EmgControlFile::read(U32 testLine, EmgControlLine& line, U3
         }
         fileLine = physical;
         result = (emgParseControlLine(text, size, line) == EmgControlLineStatus::OK) ? EmgControlFileStatus::OK
-                                                                                      : EmgControlFileStatus::BAD_LINE;
+                                                                                     : EmgControlFileStatus::BAD_LINE;
         break;
     }
     file.close();

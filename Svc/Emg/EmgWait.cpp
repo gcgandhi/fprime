@@ -39,7 +39,8 @@ bool EmgWait::expired() {
     this->m_timer.stop();
     Fw::TimeInterval elapsed;
     const bool clockWorks = (this->m_timer.getTimeInterval(elapsed) == Os::RawTime::OP_OK);
-    const U32 elapsedMs = clockWorks ? ((elapsed.getSeconds() * MS_PER_SECOND) + (elapsed.getUSeconds() / US_PER_MS)) : 0U;
+    const U32 elapsedMs =
+        clockWorks ? ((elapsed.getSeconds() * MS_PER_SECOND) + (elapsed.getUSeconds() / US_PER_MS)) : 0U;
     return isOver(clockWorks, elapsedMs, this->m_pauses, this->m_timeoutMs);
 }
 

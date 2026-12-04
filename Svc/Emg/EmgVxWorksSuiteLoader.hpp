@@ -46,9 +46,9 @@ class EmgVxWorksSuiteLoader final : public EmgSuiteLoader {
 
   private:
     struct Slot {
-        bool used;                                                   //!< holds a loaded suite
-        char objectName[Svc::EmgCfg::MAX_SUITE_NAME_LEN + 8];        //!< "<suite>.o", the name VxWorks unloads by
-        char directory[Svc::EmgCfg::MAX_PATH_LEN];                   //!< where it was loaded from
+        bool used;                                             //!< holds a loaded suite
+        char objectName[Svc::EmgCfg::MAX_SUITE_NAME_LEN + 8];  //!< "<suite>.o", the name VxWorks unloads by
+        char directory[Svc::EmgCfg::MAX_PATH_LEN];             //!< where it was loaded from
     };
 
     //! The slot a handle points to; asserts that it is one of this loader's

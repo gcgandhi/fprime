@@ -3,11 +3,11 @@
 // \brief  Loads suites with dlopen; serves Linux and, for development, macOS
 // ======================================================================
 
+#include <dlfcn.h>
 #include <Fw/Types/Assert.hpp>
 #include <Os/FileSystem.hpp>
 #include <Svc/Emg/EmgPosixSuiteLoader.hpp>
 #include <config/FppConstantsAc.hpp>
-#include <dlfcn.h>
 #include <cstdio>
 #include <cstring>
 

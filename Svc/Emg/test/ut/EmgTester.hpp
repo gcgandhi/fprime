@@ -13,12 +13,12 @@
 #include "Svc/Emg/EmgControlLine.hpp"
 #include "Svc/Emg/EmgDataProduct.hpp"
 #include "Svc/Emg/EmgEventHistory.hpp"
+#include "Svc/Emg/EmgGTestBase.hpp"
 #include "Svc/Emg/EmgPosixSuiteLoader.hpp"
 #include "Svc/Emg/EmgRunner.hpp"
 #include "Svc/Emg/EmgTlmHistory.hpp"
 #include "Svc/Emg/EmgVxWorksSuiteLoader.hpp"
 #include "Svc/Emg/EmgWait.hpp"
-#include "Svc/Emg/EmgGTestBase.hpp"
 
 namespace Svc {
 
@@ -28,7 +28,10 @@ class RecoverableAllocator : public Fw::MemAllocator {
     RecoverableAllocator();
     ~RecoverableAllocator() override = default;
 
-    void* allocate(const FwEnumStoreType identifier, FwSizeType& size, bool& recoverable, FwSizeType alignment) override;
+    void* allocate(const FwEnumStoreType identifier,
+                   FwSizeType& size,
+                   bool& recoverable,
+                   FwSizeType alignment) override;
     void deallocate(const FwEnumStoreType identifier, void* ptr) override;
 
     //! Memory handed out, which a test may corrupt
@@ -264,7 +267,11 @@ class EmgTester : public EmgGTestBase {
     // Run log
     // ----------------------------------------------------------------------
     //! Enable the log in a fresh directory under the scratch directory, and run a plan to its end
-    void runLogged(const char* directoryName, const char* plan, U8 verbosity, char* directory, FwSizeType directorySize);
+    void runLogged(const char* directoryName,
+                   const char* plan,
+                   U8 verbosity,
+                   char* directory,
+                   FwSizeType directorySize);
 
     void logPathFits();
     void logPathTooLong();
@@ -435,28 +442,27 @@ class EmgTester : public EmgGTestBase {
 
     //! What the reset request saw when it arrived
     struct ResetSeen {
-        U32 count;               //!< requests received
-        bool intactAtArrival;    //!< persistent state was valid when the request arrived
-        U32 expectedAtArrival;   //!< resetExpected as it was in memory when the request arrived
+        U32 count;              //!< requests received
+        bool intactAtArrival;   //!< persistent state was valid when the request arrived
+        U32 expectedAtArrival;  //!< resetExpected as it was in memory when the request arrived
     };
 
     void from_cmdOut_handler(FwIndexType portNum, Fw::ComBuffer& data, U32 context) override;
 
     //! What cmdOut was last given, and how to answer it
     struct CmdSeen {
-        U32 count;                        //!< packets sent
-        FwOpcodeType opcode;              //!< opcode of the last
-        U32 context;                      //!< context of the last
-        U32 contexts[8];                  //!< contexts of the first few, to see they differ
+        U32 count;                            //!< packets sent
+        FwOpcodeType opcode;                  //!< opcode of the last
+        U32 context;                          //!< context of the last
+        U32 contexts[8];                      //!< contexts of the first few, to see they differ
         U8 args[FW_CMD_ARG_BUFFER_MAX_SIZE];  //!< argument bytes of the last; as large as a command can carry
-        FwSizeType argSize;               //!< bytes in args
-        bool answerNow;                   //!< answer inside the handler, as a fast dispatcher would
-        Fw::CmdResponse answer;           //!< the answer to give
-        FwOpcodeType answerOpcode;        //!< opcode to answer with (differs from the command to test a mismatch)
-        bool answerWithOtherOpcode;       //!< use answerOpcode instead of the command's
-        U32 answerContextOffset;          //!< added to the context in the answer, to test a mismatch
+        FwSizeType argSize;                   //!< bytes in args
+        bool answerNow;                       //!< answer inside the handler, as a fast dispatcher would
+        Fw::CmdResponse answer;               //!< the answer to give
+        FwOpcodeType answerOpcode;            //!< opcode to answer with (differs from the command to test a mismatch)
+        bool answerWithOtherOpcode;           //!< use answerOpcode instead of the command's
+        U32 answerContextOffset;              //!< added to the context in the answer, to test a mismatch
     };
-
 
     void from_pingOut_handler(FwIndexType portNum, U32 key) override;
     void from_fatalOut_handler(FwIndexType portNum, FwEventIdType Id) override;
@@ -478,8 +484,13 @@ class EmgTester : public EmgGTestBase {
     //!
     //! The data section is filled by fill(index) for each of dataSize bytes, so a test knows what every byte is. The
     //! file is written with Fw::DpContainer, as DpWriter does, so it is a real product.
-    void writeProduct(const char* subdirectory, FwDpIdType id, U32 seconds, U32 microseconds, FwSizeType dataSize,
-                      U8 (*fill)(FwSizeType), EmgDpFile& file);
+    void writeProduct(const char* subdirectory,
+                      FwDpIdType id,
+                      U32 seconds,
+                      U32 microseconds,
+                      FwSizeType dataSize,
+                      U8 (*fill)(FwSizeType),
+                      EmgDpFile& file);
     //! Configure the runner with a plan written to the scratch directory
     void configureRunnerWith(const char* plan);
     //! Send one tick and run it
@@ -501,14 +512,14 @@ class EmgTester : public EmgGTestBase {
     U32 m_pingKey;
     FwEventIdType m_fatalId;
     FwChanIdType m_tlmId;
-    FwChanIdType m_getId;        //!< channel tlmGet will answer
-    U8 m_getBytes[16];           //!< its serialized value
-    FwSizeType m_getSize;        //!< size of that value
-    bool m_getHasValue;          //!< whether it has one
-    U32 m_getCalls;              //!< times tlmGet was called
-    U32 m_getCallsUntilValue;    //!< calls that find no value before it appears
-    CmdSeen m_cmd;               //!< what cmdOut was last given, and how to answer it
-    ResetSeen m_reset;           //!< what resetRequest was given
+    FwChanIdType m_getId;      //!< channel tlmGet will answer
+    U8 m_getBytes[16];         //!< its serialized value
+    FwSizeType m_getSize;      //!< size of that value
+    bool m_getHasValue;        //!< whether it has one
+    U32 m_getCalls;            //!< times tlmGet was called
+    U32 m_getCallsUntilValue;  //!< calls that find no value before it appears
+    CmdSeen m_cmd;             //!< what cmdOut was last given, and how to answer it
+    ResetSeen m_reset;         //!< what resetRequest was given
 };
 
 }  // namespace Svc

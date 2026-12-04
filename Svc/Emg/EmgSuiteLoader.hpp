@@ -15,11 +15,11 @@ namespace Svc {
 
 //! Why a suite could not be loaded
 enum class EmgLoadStatus : U8 {
-    OK,               //!< loaded
-    FILE_NOT_FOUND,   //!< no object file for the suite in the directory
-    LOAD_FAILED,      //!< the loader rejected the file
-    NAME_TOO_LONG,    //!< the directory and suite name do not fit in a path
-    NOT_SUPPORTED     //!< this platform has no loader
+    OK,              //!< loaded
+    FILE_NOT_FOUND,  //!< no object file for the suite in the directory
+    LOAD_FAILED,     //!< the loader rejected the file
+    NAME_TOO_LONG,   //!< the directory and suite name do not fit in a path
+    NOT_SUPPORTED    //!< this platform has no loader
 };
 
 //! Opaque handle to a loaded suite; its meaning belongs to the loader that returned it

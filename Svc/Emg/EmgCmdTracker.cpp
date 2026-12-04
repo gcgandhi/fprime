@@ -33,8 +33,8 @@ void EmgCmdTracker::disarm() {
 bool EmgCmdTracker::offer(U32 context, FwOpcodeType opcode, Fw::CmdResponse response) {
     Os::ScopeLock lock(this->m_lock);
     // A second answer to the same command would replace the first, so only the first is kept
-    const bool answers = this->m_armed && !this->m_received && (context == this->m_context) &&
-                         (opcode == this->m_opcode);
+    const bool answers =
+        this->m_armed && !this->m_received && (context == this->m_context) && (opcode == this->m_opcode);
     if (!answers) {
         this->m_unmatched++;
         return false;

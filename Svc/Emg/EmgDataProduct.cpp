@@ -6,10 +6,10 @@
 #include <Fw/Buffer/Buffer.hpp>
 #include <Fw/Dp/DpContainer.hpp>
 #include <Fw/Types/Assert.hpp>
-#include <config/DpCfg.hpp>
 #include <Os/Directory.hpp>
 #include <Svc/Emg/EmgDataProduct.hpp>
 #include <cinttypes>
+#include <config/DpCfg.hpp>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -150,7 +150,8 @@ EmgDpStatus emgFindDataProduct(const char* directory, FwDpIdType id, const Fw::T
     char bestName[Svc::EmgCfg::MAX_PATH_LEN] = {};
     EmgDpStatus result = EmgDpStatus::NOT_FOUND;
     // Bounded by the configured number of files examined, so a directory full of other files cannot hold a test
-    for (FwSizeType examined = 0; examined < static_cast<FwSizeType>(Svc::EmgCfg::MAX_DP_FILES_SCANNED) + 1; examined++) {
+    for (FwSizeType examined = 0; examined < static_cast<FwSizeType>(Svc::EmgCfg::MAX_DP_FILES_SCANNED) + 1;
+         examined++) {
         char name[Svc::EmgCfg::MAX_PATH_LEN];
         const Os::Directory::Status status = dir.read(name, sizeof(name));
         if (status == Os::Directory::NO_MORE_FILES) {
@@ -203,7 +204,15 @@ EmgDpStatus emgFindDataProduct(const char* directory, FwDpIdType id, const Fw::T
 // ----------------------------------------------------------------------
 
 EmgDpReader::EmgDpReader()
-    : m_file(), m_open(false), m_id(0), m_priority(0), m_time(), m_dataSize(0), m_consumed(0), m_hash(), m_storedHash(),
+    : m_file(),
+      m_open(false),
+      m_id(0),
+      m_priority(0),
+      m_time(),
+      m_dataSize(0),
+      m_consumed(0),
+      m_hash(),
+      m_storedHash(),
       m_chunk() {}
 
 EmgDpReader::~EmgDpReader() {
@@ -276,7 +285,8 @@ EmgDpStatus EmgDpReader::open(const EmgDpFile& file) {
     // The header and its hash are read into the chunk buffer, which is larger than both
     static_assert(CHUNK >= HEADER_BYTES, "DP_CHUNK_BYTES must hold the header and its hash");
     FwSizeType size = HEADER_BYTES;
-    if ((this->m_file.read(this->m_chunk, size, Os::File::WaitType::WAIT) != Os::File::OP_OK) || (size != HEADER_BYTES)) {
+    if ((this->m_file.read(this->m_chunk, size, Os::File::WaitType::WAIT) != Os::File::OP_OK) ||
+        (size != HEADER_BYTES)) {
         this->close();
         return EmgDpStatus::READ_FAILED;
     }

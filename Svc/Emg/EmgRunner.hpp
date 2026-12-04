@@ -39,13 +39,13 @@ enum class EmgSuiteProblem : U8 {
 
 //! The answer to "what runs next"
 struct EmgNext {
-    EmgNextKind kind;                  //!< what was found
-    const EmgTestCase* test;               //!< the test to run, valid for TEST while the suite stays loaded
-    U32 suiteLine;                     //!< control file test line of the suite
-    U32 testNumber;                    //!< number of the test
-    EmgControlFileStatus controlStatus;  //!< for CONTROL_ERROR
-    U32 fileLine;                      //!< physical line in the control file, for CONTROL_ERROR
-    EmgSuiteProblem problem;           //!< for LOAD_ERROR
+    EmgNextKind kind;                             //!< what was found
+    const EmgTestCase* test;                      //!< the test to run, valid for TEST while the suite stays loaded
+    U32 suiteLine;                                //!< control file test line of the suite
+    U32 testNumber;                               //!< number of the test
+    EmgControlFileStatus controlStatus;           //!< for CONTROL_ERROR
+    U32 fileLine;                                 //!< physical line in the control file, for CONTROL_ERROR
+    EmgSuiteProblem problem;                      //!< for LOAD_ERROR
     char suite[Svc::EmgCfg::MAX_SUITE_NAME_LEN];  //!< suite name, for LOAD_ERROR and TEST
 
     EmgNext();
@@ -118,16 +118,16 @@ class EmgRunner {
     //! The test with the given number in the loaded suite, or null
     const EmgTestCase* findTest(U32 number) const;
 
-    const EmgControlFile* m_controlFile;           //!< null until configured
-    EmgSuiteLoader* m_loader;                      //!< null until configured
+    const EmgControlFile* m_controlFile;  //!< null until configured
+    EmgSuiteLoader* m_loader;             //!< null until configured
     char m_directory[Svc::EmgCfg::MAX_PATH_LEN];
-    EmgLoadedSuite m_loaded;                       //!< the suite in memory, if any
+    EmgLoadedSuite m_loaded;  //!< the suite in memory, if any
     char m_loadedName[Svc::EmgCfg::MAX_SUITE_NAME_LEN];
-    bool m_unloadAfterTest;                        //!< the test chosen last is the last of its suite
+    bool m_unloadAfterTest;                         //!< the test chosen last is the last of its suite
     U32 m_order[Svc::EmgCfg::MAX_TESTS_PER_SUITE];  //!< test numbers of the current line, in run order
-    FwSizeType m_orderCount;                       //!< entries in m_order
-    const EmgSuiteTable* m_table;                  //!< the loaded suite's table
-    EmgCleanupFunction m_cleanup;                  //!< the loaded suite's cleanup, or null
+    FwSizeType m_orderCount;                        //!< entries in m_order
+    const EmgSuiteTable* m_table;                   //!< the loaded suite's table
+    EmgCleanupFunction m_cleanup;                   //!< the loaded suite's cleanup, or null
     U32 m_cleanups;
 };
 

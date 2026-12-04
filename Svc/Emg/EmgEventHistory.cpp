@@ -59,7 +59,8 @@ EmgEventAddResult EmgEventHistory::store(FwEventIdType id,
     FW_ASSERT((args != nullptr) || (stored == 0));
     Os::ScopeLock lock(this->m_lock);
     // The count bounds every access below, and memory can change after construction
-    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS), static_cast<FwAssertArgType>(this->m_count));
+    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
+              static_cast<FwAssertArgType>(this->m_count));
     EmgEventAddResult result = EmgEventAddResult::RECORDED;
     if (this->m_count == static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS)) {
         cleared = this->m_count;
@@ -67,7 +68,8 @@ EmgEventAddResult EmgEventHistory::store(FwEventIdType id,
         this->m_overflows++;
         result = EmgEventAddResult::RECORDED_CLEARED;
     }
-    FW_ASSERT(this->m_count < static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS), static_cast<FwAssertArgType>(this->m_count));
+    FW_ASSERT(this->m_count < static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
+              static_cast<FwAssertArgType>(this->m_count));
     Entry& entry = this->m_entries[this->m_count];
     entry.id = id;
     entry.time = time;
@@ -94,7 +96,8 @@ FwSizeType EmgEventHistory::count() const {
 
 FwSizeType EmgEventHistory::countById(FwEventIdType id) const {
     Os::ScopeLock lock(this->m_lock);
-    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS), static_cast<FwAssertArgType>(this->m_count));
+    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
+              static_cast<FwAssertArgType>(this->m_count));
     FwSizeType matches = 0;
     for (FwSizeType i = 0; i < this->m_count; i++) {
         if (this->m_entries[i].id == id) {
@@ -107,7 +110,8 @@ FwSizeType EmgEventHistory::countById(FwEventIdType id) const {
 bool EmgEventHistory::find(FwEventIdType id, const U8* expected, FwSizeType expectedSize) const {
     FW_ASSERT((expected != nullptr) || (expectedSize == 0));
     Os::ScopeLock lock(this->m_lock);
-    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS), static_cast<FwAssertArgType>(this->m_count));
+    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
+              static_cast<FwAssertArgType>(this->m_count));
     // Newest first, so a test that clears nothing still sees the latest occurrence
     for (FwSizeType i = this->m_count; i > 0; i--) {
         const Entry& entry = this->m_entries[i - 1];

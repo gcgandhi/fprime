@@ -339,8 +339,10 @@ bool Emg::verifyDpAbsent(FwDpIdType id, const Fw::Time& notBefore, U32 timeoutMs
         return true;
     }
     // Found, or the directory could not be examined, which means absence cannot be shown
-    // Found means a product was there that the test said would not be, which is reported as a value that was not expected
-    const Emg_DpProblem problem = (status == EmgDpStatus::OK) ? Emg_DpProblem(Emg_DpProblem::VALUE_MISMATCH) : dpProblem(status);
+    // Found means a product was there that the test said would not be, which is reported as a value that was not
+    // expected
+    const Emg_DpProblem problem =
+        (status == EmgDpStatus::OK) ? Emg_DpProblem(Emg_DpProblem::VALUE_MISMATCH) : dpProblem(status);
     this->reportDpCheckFailed(static_cast<U32>(id), problem, 0U);
     this->recordCheck(Emg_CheckCategory::DATA_PRODUCT, false, id, line);
     return false;
@@ -358,9 +360,9 @@ bool Emg::dpExpectTime(const Fw::Time& expected, U32 line) {
         return this->dpFail(Emg_DpProblem::NOT_FOUND, line);
     }
     const Fw::Time actual = this->m_dpReader.timeTag();
-    return this->dpResult(EmgDpStatus::OK,
-                          (actual.getSeconds() == expected.getSeconds()) && (actual.getUSeconds() == expected.getUSeconds()),
-                          line);
+    return this->dpResult(
+        EmgDpStatus::OK,
+        (actual.getSeconds() == expected.getSeconds()) && (actual.getUSeconds() == expected.getUSeconds()), line);
 }
 
 bool Emg::dpExpectDataSize(FwSizeType expected, U32 line) {
@@ -567,7 +569,8 @@ bool Emg::verifyEventPacked(FwEventIdType id, Fw::LogBuffer& arguments, bool pac
         this->recordCheck(Emg_CheckCategory::EVENT, false, id, line);
         return false;
     }
-    return this->verifyEvent(id, arguments.getBuffAddr(), static_cast<FwSizeType>(arguments.getSize()), timeoutMs, line);
+    return this->verifyEvent(id, arguments.getBuffAddr(), static_cast<FwSizeType>(arguments.getSize()), timeoutMs,
+                             line);
 }
 
 bool Emg::verifyEventAbsent(FwEventIdType id, U32 timeoutMs, U32 line) {
@@ -941,8 +944,8 @@ void Emg::endRun(bool stopped) {
         persistent.updateCrc();
     }
     this->log_ACTIVITY_HI_RunFinished(tests, errors, stopped);
-    this->logf(0, "run %s: %u tests, %u failed checks", stopped ? "stopped" : "finished",
-               static_cast<unsigned>(tests), static_cast<unsigned>(errors));
+    this->logf(0, "run %s: %u tests, %u failed checks", stopped ? "stopped" : "finished", static_cast<unsigned>(tests),
+               static_cast<unsigned>(errors));
     this->m_log.close();
     this->setRunnerState(Emg_RunnerState::FINISHED);
 }
@@ -1143,7 +1146,8 @@ void Emg::cmdResponseIn_handler(FwIndexType portNum, FwOpcodeType opCode, U32 cm
 
 void Emg::eventPktIn_handler(FwIndexType portNum, Fw::ComBuffer& data, U32 context) {
     FwSizeType cleared = 0;
-    const EmgEventAddResult result = this->m_history.add(data.getBuffAddr(), static_cast<FwSizeType>(data.getSize()), cleared);
+    const EmgEventAddResult result =
+        this->m_history.add(data.getBuffAddr(), static_cast<FwSizeType>(data.getSize()), cleared);
     if (result == EmgEventAddResult::RECORDED_CLEARED) {
         this->log_WARNING_LO_EventHistoryCleared(static_cast<U32>(cleared));
     } else if (result == EmgEventAddResult::UNDECODABLE) {

@@ -16,10 +16,10 @@ namespace Svc {
 
 //! Outcome of adding a packet to the history
 enum class EmgEventAddResult : U8 {
-    RECORDED,           //!< stored
-    RECORDED_CLEARED,   //!< stored after the history was full and was cleared
-    NOT_AN_EVENT,       //!< the packet descriptor is not an event
-    UNDECODABLE         //!< the packet is too short or malformed
+    RECORDED,          //!< stored
+    RECORDED_CLEARED,  //!< stored after the history was full and was cleared
+    NOT_AN_EVENT,      //!< the packet descriptor is not an event
+    UNDECODABLE        //!< the packet is too short or malformed
 };
 
 //! A fixed-size, mutex-protected history of events
@@ -31,11 +31,11 @@ class EmgEventHistory {
   public:
     //! One recorded event
     struct Entry {
-        FwEventIdType id;                                    //!< event id
-        Fw::Time time;                                       //!< time tag from the packet
-        FwSizeType argSize;                                  //!< bytes of arguments stored
-        FwSizeType argSizeInPacket;                          //!< bytes of arguments in the packet, before truncation
-        U8 args[Svc::EmgCfg::MAX_EVENT_ARG_BYTES];           //!< serialized arguments, possibly truncated
+        FwEventIdType id;                           //!< event id
+        Fw::Time time;                              //!< time tag from the packet
+        FwSizeType argSize;                         //!< bytes of arguments stored
+        FwSizeType argSizeInPacket;                 //!< bytes of arguments in the packet, before truncation
+        U8 args[Svc::EmgCfg::MAX_EVENT_ARG_BYTES];  //!< serialized arguments, possibly truncated
     };
 
     EmgEventHistory();

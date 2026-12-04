@@ -33,8 +33,8 @@ bool EmgLog::pathFor(const char* directory, U32 runSeconds, char* path, FwSizeTy
     FW_ASSERT(directory != nullptr);
     FW_ASSERT(path != nullptr);
     FW_ASSERT(size > 0);
-    const int written = ::snprintf(path, static_cast<size_t>(size), "%s/emg_%u.log", directory,
-                                   static_cast<unsigned>(runSeconds));
+    const int written =
+        ::snprintf(path, static_cast<size_t>(size), "%s/emg_%u.log", directory, static_cast<unsigned>(runSeconds));
     // A path that does not fit would be cut short and name another file
     return (written >= 0) && (static_cast<FwSizeType>(written) < size);
 }

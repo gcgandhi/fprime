@@ -3,8 +3,8 @@
 // \brief  State that Svc::Emg keeps across a warm reset
 // ======================================================================
 
-#include <Svc/Emg/EmgPersistentState.hpp>
 #include <Fw/Types/Assert.hpp>
+#include <Svc/Emg/EmgPersistentState.hpp>
 #include <Utils/Hash/Hash.hpp>
 #include <cstddef>
 #include <cstring>

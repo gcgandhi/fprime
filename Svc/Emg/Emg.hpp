@@ -13,12 +13,12 @@
 #include <Fw/Types/Assert.hpp>
 #include <Fw/Types/MemAllocator.hpp>
 #include <Os/Mutex.hpp>
-#include <Svc/Emg/EmgComponentAc.hpp>
 #include <Svc/Emg/EmgCmdTracker.hpp>
+#include <Svc/Emg/EmgComponentAc.hpp>
 #include <Svc/Emg/EmgControlFile.hpp>
 #include <Svc/Emg/EmgDataProduct.hpp>
-#include <Svc/Emg/EmgLog.hpp>
 #include <Svc/Emg/EmgEventHistory.hpp>
+#include <Svc/Emg/EmgLog.hpp>
 #include <Svc/Emg/EmgPersistentState.hpp>
 #include <Svc/Emg/EmgRunner.hpp>
 #include <Svc/Emg/EmgSuiteLoader.hpp>
@@ -48,17 +48,17 @@ class Emg final : public EmgComponentBase {
     //! The state is resumed only if the allocator reports the memory recoverable and its magic, version, CRC
     //! and field ranges are valid. Otherwise it is initialized and PersistentStateInitialized is emitted.
     //! Call once, after init() and before the component is used.
-    void configure(FwEnumStoreType memId,        //!< Identifier used when dealing with the Fw::MemAllocator
-                   Fw::MemAllocator& allocator   //!< Allocator for the persistent state. MUST outlive the component
+    void configure(FwEnumStoreType memId,       //!< Identifier used when dealing with the Fw::MemAllocator
+                   Fw::MemAllocator& allocator  //!< Allocator for the persistent state. MUST outlive the component
     );
 
     //! Tell the runner where the plan and the suites are, and how to load a suite
     //!
     //! Call after configure(). Until it is called START refuses to run. The loader must outlive the component.
     //! \return false, leaving the runner unconfigured, if a path does not fit
-    bool configureRunner(const char* controlFilePath,   //!< path of the test control file
-                         const char* suiteDirectory,    //!< directory suites are loaded from
-                         EmgSuiteLoader& loader         //!< how suites are loaded
+    bool configureRunner(const char* controlFilePath,  //!< path of the test control file
+                         const char* suiteDirectory,   //!< directory suites are loaded from
+                         EmgSuiteLoader& loader        //!< how suites are loaded
     );
 
     //! Tell EMG where data products are written, for the data product checks
@@ -106,9 +106,9 @@ class Emg final : public EmgComponentBase {
     // Test API: data products
     //
     // A test finds a product, then steps through its records in order, as the earlier verify calls did. The product is
-    // read from the file a chunk at a time and is never held whole in memory. Its data hash is checked when the last byte
-    // has been read, which dpEnd() does for what is left. A check that fails closes the product, so the checks after it
-    // fail too and a test is not misled by values read from the wrong place.
+    // read from the file a chunk at a time and is never held whole in memory. Its data hash is checked when the last
+    // byte has been read, which dpEnd() does for what is left. A check that fails closes the product, so the checks
+    // after it fail too and a test is not misled by values read from the wrong place.
     // ----------------------------------------------------------------------
 
     //! The time to use as notBefore for a product the test is about to cause: the component's time now
@@ -163,8 +163,8 @@ class Emg final : public EmgComponentBase {
 
     //! Check that all of the data has been read or skipped, and that its hash is right, then close the product
     //!
-    //! A test that does not call this has not checked the data hash, and reading stops being checked when the test ends.
-    //! The product is closed when the test ends whether or not this is called.
+    //! A test that does not call this has not checked the data hash, and reading stops being checked when the test
+    //! ends. The product is closed when the test ends whether or not this is called.
     bool dpEnd(U32 line);
 
     //! Read everything and check only the data hash, then close the product; for a test that wants no values
@@ -345,7 +345,9 @@ class Emg final : public EmgComponentBase {
     // Handler implementations for typed input ports
     // ----------------------------------------------------------------------
 
-    void cmdResponseIn_handler(FwIndexType portNum, FwOpcodeType opCode, U32 cmdSeq,
+    void cmdResponseIn_handler(FwIndexType portNum,
+                               FwOpcodeType opCode,
+                               U32 cmdSeq,
                                const Fw::CmdResponse& response) override;
 
     void eventPktIn_handler(FwIndexType portNum, Fw::ComBuffer& data, U32 context) override;
@@ -447,7 +449,8 @@ class Emg final : public EmgComponentBase {
 #if defined(__GNUC__)
     __attribute__((format(printf, 3, 4)))
 #endif
-    void logf(U8 level, const char* format, ...);
+    void
+    logf(U8 level, const char* format, ...);
 
     //! Open the run's log if logging is on and a run is under way; reports LogFileFailed if it cannot
     void openLog();
@@ -560,40 +563,46 @@ class Emg final : public EmgComponentBase {
     // Member variables
     // ----------------------------------------------------------------------
 
-    FwEnumStoreType m_memId;          //!< Identifier the persistent state was allocated under
-    Fw::MemAllocator* m_allocator;    //!< Allocator that provided m_state, retained for deallocation
-    EmgPersistentState* m_state;      //!< Persistent state; points into the allocation
-    FwSizeType m_stateSize;           //!< Size of the allocation as provided
-    Emg_RunnerState m_runnerState;   //!< Current state of the test runner
-    EmgEventHistory m_history;        //!< events seen on eventPktIn
-    EmgCmdTracker m_cmdTracker;       //!< the command a test is waiting on
-    U32 m_nextContext;                //!< context given to the next command a test sends
-    EmgTlmHistory m_tlmHistory;       //!< telemetry samples seen on tlmTapIn
-    Os::Mutex m_stateLock;            //!< Guards writes to *m_state: fatalIn runs on the sender's thread, the rest on EMG's
-    EmgControlFile m_controlFile;     //!< the plan
-    EmgLog m_log;                     //!< the run's log file, open only while a run is under way and logging is on
+    FwEnumStoreType m_memId;        //!< Identifier the persistent state was allocated under
+    Fw::MemAllocator* m_allocator;  //!< Allocator that provided m_state, retained for deallocation
+    EmgPersistentState* m_state;    //!< Persistent state; points into the allocation
+    FwSizeType m_stateSize;         //!< Size of the allocation as provided
+    Emg_RunnerState m_runnerState;  //!< Current state of the test runner
+    EmgEventHistory m_history;      //!< events seen on eventPktIn
+    EmgCmdTracker m_cmdTracker;     //!< the command a test is waiting on
+    U32 m_nextContext;              //!< context given to the next command a test sends
+    EmgTlmHistory m_tlmHistory;     //!< telemetry samples seen on tlmTapIn
+    Os::Mutex m_stateLock;  //!< Guards writes to *m_state: fatalIn runs on the sender's thread, the rest on EMG's
+    EmgControlFile m_controlFile;  //!< the plan
+    EmgLog m_log;                  //!< the run's log file, open only while a run is under way and logging is on
     char m_logDirectory[Svc::EmgCfg::MAX_PATH_LEN];  //!< where run logs are written; empty until configured
-    EmgRunner m_runner;               //!< chooses tests and loads suites; does nothing until configureRunner()
-    char m_dpDirectory[Svc::EmgCfg::MAX_PATH_LEN];  //!< where data products are written; empty until configured
-    EmgDpReader m_dpReader;           //!< the data product a test is stepping through, if any
-    FwSizeType m_dpOffset;            //!< bytes of data read or skipped from it, for reports
-    U32 m_waitTicks;                  //!< ticks left in the wait between tests
+    EmgRunner m_runner;  //!< chooses tests and loads suites; does nothing until configureRunner()
+    char m_dpDirectory[Svc::EmgCfg::MAX_PATH_LEN];      //!< where data products are written; empty until configured
+    EmgDpReader m_dpReader;                             //!< the data product a test is stepping through, if any
+    FwSizeType m_dpOffset;                              //!< bytes of data read or skipped from it, for reports
+    U32 m_waitTicks;                                    //!< ticks left in the wait between tests
     char m_suiteName[Svc::EmgCfg::MAX_SUITE_NAME_LEN];  //!< suite reported as started, so SuiteStarted is sent once
-    U32 m_suiteTestsRun;              //!< tests of the current suite that have run in this run
-    U32 m_suiteTestsFailed;           //!< of those, tests that failed
-    bool m_resetAccounted;            //!< whether a reset has already been accounted for this boot
-    bool m_autoStartTried;            //!< whether auto-start has already made its one attempt this boot
-    bool m_keepHistoryOnce;           //!< FATALs saved before a reset were put in the history; keep them for the first test
-    Os::Mutex m_stopLock;             //!< Guards m_stopRequested, which STOP sets from the caller's thread
-    bool m_stopRequested;             //!< STOP was received and the run has not ended
+    U32 m_suiteTestsRun;                                //!< tests of the current suite that have run in this run
+    U32 m_suiteTestsFailed;                             //!< of those, tests that failed
+    bool m_resetAccounted;                              //!< whether a reset has already been accounted for this boot
+    bool m_autoStartTried;   //!< whether auto-start has already made its one attempt this boot
+    bool m_keepHistoryOnce;  //!< FATALs saved before a reset were put in the history; keep them for the first test
+    Os::Mutex m_stopLock;    //!< Guards m_stopRequested, which STOP sets from the caller's thread
+    bool m_stopRequested;    //!< STOP was received and the run has not ended
 };
 
-template <> EmgDpStatus Emg::dpRead<U8>(U8& value);
-template <> EmgDpStatus Emg::dpRead<U16>(U16& value);
-template <> EmgDpStatus Emg::dpRead<U32>(U32& value);
-template <> EmgDpStatus Emg::dpRead<U64>(U64& value);
-template <> EmgDpStatus Emg::dpRead<F32>(F32& value);
-template <> EmgDpStatus Emg::dpRead<F64>(F64& value);
+template <>
+EmgDpStatus Emg::dpRead<U8>(U8& value);
+template <>
+EmgDpStatus Emg::dpRead<U16>(U16& value);
+template <>
+EmgDpStatus Emg::dpRead<U32>(U32& value);
+template <>
+EmgDpStatus Emg::dpRead<U64>(U64& value);
+template <>
+EmgDpStatus Emg::dpRead<F32>(F32& value);
+template <>
+EmgDpStatus Emg::dpRead<F64>(F64& value);
 
 }  // namespace Svc
 

@@ -20,20 +20,20 @@ namespace Svc {
 
 //! Result of parsing a control line
 enum class EmgControlLineStatus : U8 {
-    OK,               //!< parsed
-    BAD_SYNTAX,       //!< not "<suite> <tests>", or a list that is not numbers and ranges
-    NAME_TOO_LONG,    //!< the suite name is longer than EmgCfg::MAX_SUITE_NAME_LEN - 1
-    BAD_RANGE,        //!< a range runs backward, or a test number is 0
-    DUPLICATE,        //!< a test number is listed twice; the position is kept as a number, so it must be unique
-    TOO_MANY_TESTS    //!< more than EmgCfg::MAX_TESTS_PER_SUITE tests
+    OK,             //!< parsed
+    BAD_SYNTAX,     //!< not "<suite> <tests>", or a list that is not numbers and ranges
+    NAME_TOO_LONG,  //!< the suite name is longer than EmgCfg::MAX_SUITE_NAME_LEN - 1
+    BAD_RANGE,      //!< a range runs backward, or a test number is 0
+    DUPLICATE,      //!< a test number is listed twice; the position is kept as a number, so it must be unique
+    TOO_MANY_TESTS  //!< more than EmgCfg::MAX_TESTS_PER_SUITE tests
 };
 
 //! A parsed control line
 struct EmgControlLine {
-    char suite[Svc::EmgCfg::MAX_SUITE_NAME_LEN];       //!< suite name
-    bool all;                                          //!< run every test the suite registers
-    FwSizeType numTests;                               //!< entries in tests; 0 when all is set
-    U32 tests[Svc::EmgCfg::MAX_TESTS_PER_SUITE];       //!< test numbers, in the order listed
+    char suite[Svc::EmgCfg::MAX_SUITE_NAME_LEN];  //!< suite name
+    bool all;                                     //!< run every test the suite registers
+    FwSizeType numTests;                          //!< entries in tests; 0 when all is set
+    U32 tests[Svc::EmgCfg::MAX_TESTS_PER_SUITE];  //!< test numbers, in the order listed
 
     EmgControlLine();
 };

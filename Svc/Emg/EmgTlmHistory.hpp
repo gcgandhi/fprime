@@ -21,11 +21,11 @@ class EmgTlmHistory {
   public:
     //! One recorded sample
     struct Sample {
-        FwChanIdType id;                                   //!< channel id
-        Fw::Time time;                                     //!< time tag sent with the value
-        FwSizeType size;                                   //!< serialized size of the value as sent
-        bool truncated;                                    //!< the value was longer than MAX_TLM_SAMPLE_BYTES
-        U8 bytes[Svc::EmgCfg::MAX_TLM_SAMPLE_BYTES];       //!< serialized value; only the first size bytes are valid
+        FwChanIdType id;                              //!< channel id
+        Fw::Time time;                                //!< time tag sent with the value
+        FwSizeType size;                              //!< serialized size of the value as sent
+        bool truncated;                               //!< the value was longer than MAX_TLM_SAMPLE_BYTES
+        U8 bytes[Svc::EmgCfg::MAX_TLM_SAMPLE_BYTES];  //!< serialized value; only the first size bytes are valid
     };
 
     EmgTlmHistory();

@@ -66,9 +66,9 @@ class EmgLog {
   private:
     Os::File m_file;
     bool m_open;
-    bool m_full;                  //!< the "log full" line has been written
-    FwSizeType m_bytes;           //!< bytes in the file
-    mutable Os::Mutex m_lock;     //!< a line is written whole: tests and the runner both write
+    bool m_full;               //!< the "log full" line has been written
+    FwSizeType m_bytes;        //!< bytes in the file
+    mutable Os::Mutex m_lock;  //!< a line is written whole: tests and the runner both write
 };
 
 }  // namespace Svc

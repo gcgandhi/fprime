@@ -15,7 +15,13 @@ constexpr U32 WAIT_TICKS = static_cast<U32>(Svc::EmgCfg::WAIT_BETWEEN_TESTS_SEC)
 }
 
 EmgModel::EmgModel()
-    : running(false), waiting(false), waitLeft(0), nextLine(1), nextTest(1), testsRun(0), stopPending(false),
+    : running(false),
+      waiting(false),
+      waitLeft(0),
+      nextLine(1),
+      nextTest(1),
+      testsRun(0),
+      stopPending(false),
       runsStarted(0) {}
 
 void EmgModel::advance() {
@@ -190,16 +196,16 @@ StopRule stopRule;
 StartPointRule startPointRule;
 }  // namespace
 
-//! What this scenario does not reach: its actions run between ticks, never during a test, so a STOP that arrives while a
-//! test is running is not generated here. Run.RunStopDuringTest covers that with a second thread. Resets, commands sent
-//! by tests, and event and telemetry checks are also outside it.
+//! What this scenario does not reach: its actions run between ticks, never during a test, so a STOP that arrives while
+//! a test is running is not generated here. Run.RunStopDuringTest covers that with a second thread. Resets, commands
+//! sent by tests, and event and telemetry checks are also outside it.
 void EmgTester::randomScenario(U32 maxSteps) {
     this->configureFresh();
     this->configureRunnerWith("fixtureA all\nfixtureB all\n");
     EmgRuleState state(*this);
     // Weighted toward ticks, since a run needs many of them to get anywhere
-    STest::Rule<EmgRuleState>* rules[] = {&tickRule, &tickRule, &tickRule, &tickRule, &startRule, &stopRule,
-                                          &startPointRule};
+    STest::Rule<EmgRuleState>* rules[] = {&tickRule,  &tickRule, &tickRule,      &tickRule,
+                                          &startRule, &stopRule, &startPointRule};
     STest::RandomScenario<EmgRuleState> scenario("EmgRandom", rules, sizeof(rules) / sizeof(rules[0]));
     STest::BoundedScenario<EmgRuleState> bounded("EmgBounded", scenario, maxSteps);
     const U32 steps = bounded.run(state);

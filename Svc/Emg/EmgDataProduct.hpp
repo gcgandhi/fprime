@@ -2,9 +2,9 @@
 // \title  EmgDataProduct.hpp
 // \brief  Finds a data product file and reads its records in chunks, without holding the product in memory
 //
-// A data product on disk is a header, a hash of the header, the data, and a hash of the data (Fw::DpContainer). EMG never
-// reads the whole file into memory. It reads and checks the header, then reads the data a chunk at a time as a test
-// steps through it, feeding each chunk to a running hash. The hash of the data is therefore known to be good only
+// A data product on disk is a header, a hash of the header, the data, and a hash of the data (Fw::DpContainer). EMG
+// never reads the whole file into memory. It reads and checks the header, then reads the data a chunk at a time as a
+// test steps through it, feeding each chunk to a running hash. The hash of the data is therefore known to be good only
 // when the last byte has been read.
 // ======================================================================
 
@@ -115,9 +115,9 @@ class EmgDpReader {
     U32 m_priority;
     Fw::Time m_time;
     FwSizeType m_dataSize;
-    FwSizeType m_consumed;       //!< data bytes read or skipped so far
-    Utils::Hash m_hash;          //!< running hash of the data bytes consumed
-    U8 m_storedHash[HASH_DIGEST_LENGTH];  //!< hash of the data, read from the end of the file at open()
+    FwSizeType m_consumed;                    //!< data bytes read or skipped so far
+    Utils::Hash m_hash;                       //!< running hash of the data bytes consumed
+    U8 m_storedHash[HASH_DIGEST_LENGTH];      //!< hash of the data, read from the end of the file at open()
     U8 m_chunk[Svc::EmgCfg::DP_CHUNK_BYTES];  //!< the only buffer sized by a product
 };
 

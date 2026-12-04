@@ -4,20 +4,20 @@
 // ======================================================================
 
 #include "EmgTester.hpp"
+#include <sys/stat.h>
+#include <unistd.h>
 #include <Fw/Buffer/Buffer.hpp>
 #include <Fw/Cmd/CmdPacket.hpp>
 #include <Fw/Dp/DpContainer.hpp>
-#include <Os/IntervalTimer.hpp>
 #include <Fw/Log/LogPacket.hpp>
-#include <chrono>
+#include <Os/IntervalTimer.hpp>
 #include <cerrno>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
 #include <limits>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 
 namespace Svc {
 
@@ -122,7 +122,6 @@ void EmgTester::dispatch() {
     this->component.doDispatch();
 }
 
-
 void EmgTester::configureRunnerWith(const char* plan) {
     static EmgPosixSuiteLoader loader;
     char path[256];
@@ -150,7 +149,6 @@ void EmgTester::sendEvent(FwEventIdType id, const U8* args, FwSizeType argSize) 
     makePacket(buffer, id, args, argSize);
     this->invoke_to_eventPktIn(0, buffer, 0U);
 }
-
 
 const char* EmgTester::scratchDir() {
     static char dir[256] = {0};
@@ -939,8 +937,7 @@ void EmgTester::addErrorsSaturates() {
 // Telemetry
 // ----------------------------------------------------------------------
 
-namespace {
-}  // namespace
+namespace {}  // namespace
 
 void EmgTester::tlmHistoryRecords() {
     EmgTlmHistory history;
@@ -1213,9 +1210,9 @@ void EmgTester::tlmSeenMissesUnsentValue() {
     ASSERT_EQ(Fw::FW_SERIALIZE_OK, buffer.serializeFrom(static_cast<U32>(1)));
     this->invoke_to_tlmTapIn(0, 0x50, time, buffer);
     this->clearHistory();
-    ASSERT_FALSE(this->component.verifyTlmSeen<U32>(0x50, 2U, SHORT_WAIT_MS, 31U));     // never sent
-    ASSERT_FALSE(this->component.verifyTlmSeen<U32>(0x51, 1U, NO_WAIT_MS, 32U));       // another channel
-    ASSERT_FALSE(this->component.verifyTlmSeen<U16>(0x50, 1U, NO_WAIT_MS, 33U));       // wrong size
+    ASSERT_FALSE(this->component.verifyTlmSeen<U32>(0x50, 2U, SHORT_WAIT_MS, 31U));  // never sent
+    ASSERT_FALSE(this->component.verifyTlmSeen<U32>(0x51, 1U, NO_WAIT_MS, 32U));     // another channel
+    ASSERT_FALSE(this->component.verifyTlmSeen<U16>(0x50, 1U, NO_WAIT_MS, 33U));     // wrong size
     ASSERT_EVENTS_CheckFailed_SIZE(3);
 }
 
@@ -1225,7 +1222,7 @@ void EmgTester::tlmTapRecordsAndForwards() {
     Fw::TlmBuffer buffer;
     ASSERT_EQ(Fw::FW_SERIALIZE_OK, buffer.serializeFrom(static_cast<U32>(6)));
     this->invoke_to_tlmTapIn(0, 0x60, time, buffer);
-    ASSERT_EQ(static_cast<FwChanIdType>(0x60), this->m_tlmId);  // forwarded
+    ASSERT_EQ(static_cast<FwChanIdType>(0x60), this->m_tlmId);                   // forwarded
     ASSERT_TRUE(this->component.verifyTlmSeen<U32>(0x60, 6U, NO_WAIT_MS, 34U));  // and recorded
 }
 
@@ -1317,11 +1314,11 @@ void EmgTester::lineBadSyntax() {
     EmgControlLine line;
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("", line));
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("   ", line));
-    ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files", line));       // no list
+    ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files", line));  // no list
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files   \n", line));
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 1, 3", line));  // a space inside the list
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 1 3", line));
-    ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 1,", line));    // trailing comma
+    ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 1,", line));  // trailing comma
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files ,1", line));
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 1-", line));
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files -3", line));
@@ -1333,10 +1330,10 @@ void EmgTester::lineBadSyntax() {
 
 void EmgTester::lineBadNumbers() {
     EmgControlLine line;
-    ASSERT_EQ(EmgControlLineStatus::BAD_RANGE, parse("files 0", line));      // tests start at 1
+    ASSERT_EQ(EmgControlLineStatus::BAD_RANGE, parse("files 0", line));  // tests start at 1
     ASSERT_EQ(EmgControlLineStatus::BAD_RANGE, parse("files 0-3", line));
-    ASSERT_EQ(EmgControlLineStatus::BAD_RANGE, parse("files 5-2", line));    // backward
-    ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 4294967296", line));   // does not fit a U32
+    ASSERT_EQ(EmgControlLineStatus::BAD_RANGE, parse("files 5-2", line));          // backward
+    ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 4294967296", line));  // does not fit a U32
     ASSERT_EQ(EmgControlLineStatus::BAD_SYNTAX, parse("files 99999999999999999999", line));
 }
 
@@ -1403,7 +1400,8 @@ void EmgTester::lineLargestNumbers() {
 
 void EmgTester::fileReadsByTestLine() {
     char path[256];
-    this->writeFile("plan1", "# header\n\nfirst all\n   # indented comment\nsecond 1-2\n\n  third 5\n", path, sizeof(path));
+    this->writeFile("plan1", "# header\n\nfirst all\n   # indented comment\nsecond 1-2\n\n  third 5\n", path,
+                    sizeof(path));
     EmgControlFile file;
     ASSERT_TRUE(file.setPath(path));
     ASSERT_TRUE(file.exists());
@@ -1709,8 +1707,8 @@ void EmgTester::dpFindIgnoresOtherIdsAndNames() {
     char directory[256];
     ::snprintf(directory, sizeof(directory), "%s/dp_ignore", this->scratchDir());
     // Files that are not products, or are named almost like one
-    const char* const junk[] = {"Dp_00000012_00000500_00000000.txt", "Dp_0000012_00000500_00000000.fdp",
-                                "dp_00000012_00000500_00000000.fdp", "Dp_00000012_0000050x_00000000.fdp",
+    const char* const junk[] = {"Dp_00000012_00000500_00000000.txt",     "Dp_0000012_00000500_00000000.fdp",
+                                "dp_00000012_00000500_00000000.fdp",     "Dp_00000012_0000050x_00000000.fdp",
                                 "Dp_00000012_00000500_00000000.fdp.bak", "notes"};
     for (const char* name : junk) {
         char path[300];
@@ -1777,11 +1775,16 @@ void EmgTester::dpFindNameParsing() {
     this->writeProduct("dp_names", 0U, 0U, 0U, 8, counting, file);
     ASSERT_EQ(EmgDpStatus::OK, emgFindDataProduct(directory, 0U, Fw::Time(), found));
     ASSERT_EQ(0U, found.seconds);
-    // A name whose field is more than a U32 holds, or is not digits, or is shorter than the format writes, is no product
-    const char* const junk[] = {"Dp_00000007_00000008_00000009.fdp", "Dp_4294967296_00000008_00000009.fdp",
-                                "Dp_00000007_99999999999_00000009.fdp", "Dp_0000007_00000008_00000009.fdp",
-                                "Dp_00000007_00000008_0000009.fdp", "Dp_00000007_00000008_00000009x.fdp",
-                                "Dp_00000007__00000009.fdp", "Dp_00000007_00000008.fdp"};
+    // A name whose field is more than a U32 holds, or is not digits, or is shorter than the format writes, is no
+    // product
+    const char* const junk[] = {"Dp_00000007_00000008_00000009.fdp",
+                                "Dp_4294967296_00000008_00000009.fdp",
+                                "Dp_00000007_99999999999_00000009.fdp",
+                                "Dp_0000007_00000008_00000009.fdp",
+                                "Dp_00000007_00000008_0000009.fdp",
+                                "Dp_00000007_00000008_00000009x.fdp",
+                                "Dp_00000007__00000009.fdp",
+                                "Dp_00000007_00000008.fdp"};
     for (const char* name : junk) {
         char path[300];
         ::snprintf(path, sizeof(path), "%s/%s", directory, name);
@@ -2168,9 +2171,9 @@ namespace {
 //! several kinds of value in order
 //! The string's length is a FwSizeStoreType, as F Prime serializes it, so the layout is built from that type's size
 constexpr FwSizeType STRING_LENGTH_BYTES = sizeof(FwSizeStoreType);
-constexpr FwSizeType STRING_OFFSET = 4;                                   //!< after the U32
+constexpr FwSizeType STRING_OFFSET = 4;                                     //!< after the U32
 constexpr FwSizeType F64_OFFSET = STRING_OFFSET + STRING_LENGTH_BYTES + 5;  //!< after the string "hello"
-constexpr FwSizeType BYTES_OFFSET = F64_OFFSET + 8;                       //!< after the F64
+constexpr FwSizeType BYTES_OFFSET = F64_OFFSET + 8;                         //!< after the F64
 constexpr FwSizeType PRODUCT_SIZE = BYTES_OFFSET + 2;
 U8 productData(FwSizeType index) {
     // U32 300, then "hello" with its length in the high bytes first, then an F64 3.14159265358979, then 0xAB 0xCD
@@ -2446,7 +2449,8 @@ void EmgTester::dpApiEndChecksHash() {
     ASSERT_TRUE(this->component.dpSkip(PRODUCT_SIZE, 116U));
     // Every value could pass, and the product is still bad, which only the hash at the end can show
     ASSERT_FALSE(this->component.dpEnd(117U));
-    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::BAD_DATA_HASH, static_cast<U32>(PRODUCT_SIZE));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::BAD_DATA_HASH,
+                                static_cast<U32>(PRODUCT_SIZE));
 }
 
 void EmgTester::dpApiCheckWhole() {
@@ -2491,7 +2495,8 @@ void EmgTester::dpApiPastEnd() {
     ASSERT_TRUE(this->component.verifyDpExists(API_ID, Fw::Time(), NO_WAIT_MS, 126U));
     ASSERT_TRUE(this->component.dpSkip(PRODUCT_SIZE - 1, 127U));
     ASSERT_FALSE(this->component.dpExpect<U32>(0U, 128U));
-    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::PAST_END, static_cast<U32>(PRODUCT_SIZE - 1));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::PAST_END,
+                                static_cast<U32>(PRODUCT_SIZE - 1));
 }
 
 void EmgTester::dpApiNoProductOpen() {
@@ -2554,7 +2559,8 @@ void EmgTester::dpApiOffsetReported() {
     ASSERT_TRUE(this->component.dpExpectString("hello", 146U));
     // The failure is at the F64, whose value ends after the U32 and the string, and the report says so
     ASSERT_FALSE(this->component.dpExpectNear<F64>(0.0, 0.1, 147U));
-    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::VALUE_MISMATCH, static_cast<U32>(F64_OFFSET + 8U));
+    ASSERT_EVENTS_DpCheckFailed(0, static_cast<U32>(API_ID), Emg_DpProblem::VALUE_MISMATCH,
+                                static_cast<U32>(F64_OFFSET + 8U));
 }
 
 void EmgTester::dpApiCountedInCategory() {
@@ -3155,7 +3161,10 @@ void EmgTester::logFailRunLogged() {
     ASSERT_NE(nullptr, ::strstr(text, " suite noSuchSuite failed to load: FILE_NOT_FOUND\n"));
 }
 
-void EmgTester::runLogged(const char* directoryName, const char* plan, U8 verbosity, char* directory,
+void EmgTester::runLogged(const char* directoryName,
+                          const char* plan,
+                          U8 verbosity,
+                          char* directory,
                           FwSizeType directorySize) {
     this->configureFresh();
     this->configureRunnerWith(plan);
@@ -3247,7 +3256,8 @@ class BadTableLoader final : public EmgSuiteLoader {
         static const EmgTestCase zero = {0, "r", "d", &BadTableLoader::noop};
         static const EmgTestCase noFunction = {1, "r", "d", nullptr};
         static const EmgTestCase noText = {1, nullptr, "d", &BadTableLoader::noop};
-        static const EmgTestCase twice[2] = {{1, "r", "d", &BadTableLoader::noop}, {1, "r", "d", &BadTableLoader::noop}};
+        static const EmgTestCase twice[2] = {{1, "r", "d", &BadTableLoader::noop},
+                                             {1, "r", "d", &BadTableLoader::noop}};
         static const EmgSuiteTable wrongVersion = {EMG_SUITE_ABI_VERSION + 1U, &good, 1};
         static const EmgSuiteTable noTests = {EMG_SUITE_ABI_VERSION, nullptr, 1};
         static const EmgSuiteTable emptyTests = {EMG_SUITE_ABI_VERSION, &good, 0};
@@ -3257,9 +3267,8 @@ class BadTableLoader final : public EmgSuiteLoader {
         static const EmgSuiteTable nullFunction = {EMG_SUITE_ABI_VERSION, &noFunction, 1};
         static const EmgSuiteTable nullText = {EMG_SUITE_ABI_VERSION, &noText, 1};
         static const EmgSuiteTable duplicate = {EMG_SUITE_ABI_VERSION, twice, 2};
-        static const EmgSuiteTable* const tables[] = {nullptr,     &wrongVersion, &noTests,    &emptyTests,
-                                                      &tooMany,    &zeroNumber,   &nullFunction, &nullText,
-                                                      &duplicate};
+        static const EmgSuiteTable* const tables[] = {nullptr,     &wrongVersion, &noTests,  &emptyTests, &tooMany,
+                                                      &zeroNumber, &nullFunction, &nullText, &duplicate};
         const EmgSuiteTable* const chosen = tables[s_which];
         return chosen;
     }
@@ -3271,7 +3280,6 @@ class BadTableLoader final : public EmgSuiteLoader {
 };
 
 FwSizeType BadTableLoader::s_which = 0;
-
 
 namespace {
 //! A stand-in for the VxWorks calls that records what the loader did, and fails on request
@@ -3348,11 +3356,11 @@ class FakeVxWorks final : public EmgVxWorksApi {
     char m_lastPath[256];
     char m_lastUnloadName[128];
     char m_lastUnloadDirectory[256];
-    I32 m_openDescriptors;      //!< opened and not yet closed; must be 0 when the loader is done
+    I32 m_openDescriptors;  //!< opened and not yet closed; must be 0 when the loader is done
     I32 m_lastClosed = -1;
     I32 m_loadedFrom = -1;
     int m_marker = 0;
-    char m_order[32];           //!< calls in order: o open, c close, l load, u unload
+    char m_order[32];  //!< calls in order: o open, c close, l load, u unload
     FwSizeType m_orderCount;
 };
 
@@ -3590,7 +3598,8 @@ void EmgTester::vxWorksWithRunner() {
             return true;
         }
         static const EmgSuiteTable* registerSuite() {
-            static const EmgTestCase tests[] = {{1, "r", "d", &RegisteringApi::noop}, {2, "r", "d", &RegisteringApi::noop}};
+            static const EmgTestCase tests[] = {{1, "r", "d", &RegisteringApi::noop},
+                                                {2, "r", "d", &RegisteringApi::noop}};
             static const EmgSuiteTable table = {EMG_SUITE_ABI_VERSION, tests, 2};
             return &table;
         }
@@ -3622,8 +3631,7 @@ void EmgTester::vxWorksWithRunner() {
 // Runner
 // ----------------------------------------------------------------------
 
-namespace {
-}  // namespace
+namespace {}  // namespace
 
 void EmgTester::runnerWalksAllTests() {
     char path[256];
@@ -3911,8 +3919,7 @@ void EmgTester::runnerDirectoryTooLong() {
 // Commanding
 // ----------------------------------------------------------------------
 
-namespace {
-}  // namespace
+namespace {}  // namespace
 
 void EmgTester::from_resetRequest_handler(FwIndexType portNum) {
     // Read the memory now, as a reset happening inside this call would find it: the declaration must already be
@@ -3935,7 +3942,8 @@ void EmgTester::from_cmdOut_handler(FwIndexType portNum, Fw::ComBuffer& data, U3
     FW_ASSERT(this->m_cmd.argSize <= sizeof(this->m_cmd.args));
     (void)::memcpy(this->m_cmd.args, arguments.getBuffAddr(), static_cast<size_t>(this->m_cmd.argSize));
     if (this->m_cmd.answerNow) {
-        const FwOpcodeType answerOpcode = this->m_cmd.answerWithOtherOpcode ? this->m_cmd.answerOpcode : packet.getOpCode();
+        const FwOpcodeType answerOpcode =
+            this->m_cmd.answerWithOtherOpcode ? this->m_cmd.answerOpcode : packet.getOpCode();
         // The response goes back on the sender's thread, as the dispatcher's does
         this->invoke_to_cmdResponseIn(0, answerOpcode, context + this->m_cmd.answerContextOffset, this->m_cmd.answer);
     }
@@ -4239,8 +4247,7 @@ void EmgTester::cmdCountedInCategory() {
 // Running tests
 // ----------------------------------------------------------------------
 
-namespace {
-}  // namespace
+namespace {}  // namespace
 
 void EmgTester::startRefusedUnconfigured() {
     this->configureFresh();

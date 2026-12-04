@@ -68,7 +68,8 @@ EmgLoadStatus EmgVxWorksSuiteLoader::load(const char* directory, const char* sui
 
     // Names are checked before anything is opened, so a name that does not fit never reaches VxWorks cut short
     Slot candidate{};
-    const int objectWritten = ::snprintf(candidate.objectName, sizeof(candidate.objectName), "%s%s", suiteName, extension());
+    const int objectWritten =
+        ::snprintf(candidate.objectName, sizeof(candidate.objectName), "%s%s", suiteName, extension());
     const int directoryWritten = ::snprintf(candidate.directory, sizeof(candidate.directory), "%s", directory);
     char path[PATH_SIZE];
     const int pathWritten = ::snprintf(path, sizeof(path), "%s/%s%s", directory, suiteName, extension());

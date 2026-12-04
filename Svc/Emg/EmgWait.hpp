@@ -40,8 +40,8 @@ class EmgWait {
     static bool isOver(bool clockWorks, U32 elapsedMs, U32 pauses, U32 timeoutMs);
 
   private:
-    U32 m_timeoutMs;       //!< length of the wait
-    U32 m_pauses;          //!< pauses made so far, the fallback clock
+    U32 m_timeoutMs;            //!< length of the wait
+    U32 m_pauses;               //!< pauses made so far, the fallback clock
     Os::IntervalTimer m_timer;  //!< started at construction
 };
 

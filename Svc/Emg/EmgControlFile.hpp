@@ -13,12 +13,12 @@ namespace Svc {
 
 //! Why reading the control file did not produce a line
 enum class EmgControlFileStatus : U8 {
-    OK,              //!< a line was read
-    NO_MORE_LINES,   //!< the line asked for is past the end of the file
-    NOT_FOUND,       //!< the file does not exist
-    OPEN_FAILED,     //!< the file exists but could not be opened or read
-    BAD_LINE,        //!< the line could not be parsed; badLine says which
-    TOO_LONG         //!< a line, or the file, is longer than the configured limits
+    OK,             //!< a line was read
+    NO_MORE_LINES,  //!< the line asked for is past the end of the file
+    NOT_FOUND,      //!< the file does not exist
+    OPEN_FAILED,    //!< the file exists but could not be opened or read
+    BAD_LINE,       //!< the line could not be parsed; badLine says which
+    TOO_LONG        //!< a line, or the file, is longer than the configured limits
 };
 
 //! Reads the Nth test line of a control file

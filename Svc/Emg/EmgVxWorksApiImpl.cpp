@@ -44,8 +44,8 @@ class VxWorksSystemApi final : public EmgVxWorksApi {
         // modified, and the address is passed on as void*.
         char* symbol = nullptr;
         SYM_TYPE type = 0;
-        const STATUS status = ::symFindByNameAndType(sysSymTbl, const_cast<char*>(name), &symbol, &type, SYM_TEXT,
-                                                     SYM_TEXT);
+        const STATUS status =
+            ::symFindByNameAndType(sysSymTbl, const_cast<char*>(name), &symbol, &type, SYM_TEXT, SYM_TEXT);
         if (status != OK) {
             return false;
         }

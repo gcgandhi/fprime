@@ -34,17 +34,17 @@ enum : U32 { EMG_SUITE_ABI_VERSION = 1U };
 
 //! One test in a suite
 struct EmgTestCase {
-    U32 number;                 //!< test number, 1 or more, unique within the suite
-    const char* requirement;    //!< requirement the test checks, or "None"
-    const char* description;    //!< what the test does
-    void (*function)(Emg&);     //!< the test; reports problems through the Emg it is given
+    U32 number;               //!< test number, 1 or more, unique within the suite
+    const char* requirement;  //!< requirement the test checks, or "None"
+    const char* description;  //!< what the test does
+    void (*function)(Emg&);   //!< the test; reports problems through the Emg it is given
 };
 
 //! A suite's table, returned by <suite>_emg_register
 struct EmgSuiteTable {
-    U32 abiVersion;             //!< EMG_SUITE_ABI_VERSION
-    const EmgTestCase* tests;       //!< array of numTests tests
-    U32 numTests;               //!< number of tests, 1 to EmgCfg::MAX_TESTS_PER_SUITE
+    U32 abiVersion;            //!< EMG_SUITE_ABI_VERSION
+    const EmgTestCase* tests;  //!< array of numTests tests
+    U32 numTests;              //!< number of tests, 1 to EmgCfg::MAX_TESTS_PER_SUITE
 };
 
 //! Type of <suite>_emg_register
