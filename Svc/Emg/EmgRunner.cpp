@@ -150,7 +150,8 @@ bool EmgRunner::loadSuite(const EmgControlLine& line, EmgSuiteProblem& problem) 
 
     char symbol[SYMBOL_SIZE];
     // The name fits, by the static_asserts above, so a failure here is a programming error
-    FW_ASSERT(makeSymbol(symbol, sizeof(symbol), line.suite, "_emg_register"));
+    const bool registerNameFits = makeSymbol(symbol, sizeof(symbol), line.suite, "_emg_register");
+    FW_ASSERT(registerNameFits);
     void* const registerAddress = this->m_loader->lookup(this->m_loaded, symbol);
     if (registerAddress == nullptr) {
         this->m_loader->unload(this->m_loaded);
@@ -185,7 +186,8 @@ bool EmgRunner::loadSuite(const EmgControlLine& line, EmgSuiteProblem& problem) 
     this->m_table = table;
     copyName(this->m_loadedName, sizeof(this->m_loadedName), line.suite);
     this->m_cleanup = nullptr;
-    FW_ASSERT(makeSymbol(symbol, sizeof(symbol), line.suite, "_emg_cleanup"));
+    const bool cleanupNameFits = makeSymbol(symbol, sizeof(symbol), line.suite, "_emg_cleanup");
+    FW_ASSERT(cleanupNameFits);
     void* const cleanupAddress = this->m_loader->lookup(this->m_loaded, symbol);
     if (cleanupAddress != nullptr) {
         // reinterpret_cast: same conversion and reason as for the register function above

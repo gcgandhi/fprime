@@ -24,8 +24,8 @@ struct EmgPersistentState {
     //! Constants are enumerators so no out-of-class definition is needed in C++14
     enum : U32 {
         MAGIC = 0x454D4750U,  //!< Identifies memory that holds an EmgPersistentState: "EMGP"
-        VERSION = 3U,         //!< Changed whenever the layout or meaning of a field changes
-        NO_TEST = 0U,         //!< Value of lastTestNum / nextTestNum meaning "none"
+        VERSION = 4U,         //!< Changed whenever the layout or meaning of a field changes
+        NO_TEST = 0U,         //!< Value of nextTestNum meaning "none"
         MAX_VERBOSITY = 2U    //!< Highest verbosity level
     };
 
@@ -36,8 +36,6 @@ struct EmgPersistentState {
     U32 version;                                   //!< VERSION
     U32 nextSuiteLine;                             //!< 1-based control file line of the next suite; 0 ends the run
     U32 nextTestNum;                               //!< test number to run next
-    U32 lastSuiteLine;                             //!< suite line of the test that last ran
-    U32 lastTestNum;                               //!< test number that last ran
     U32 resetExpected;                             //!< nonzero if a test declared that a reset is expected
     U32 runInProgress;                             //!< nonzero while a run is under way
     U32 autoStart;                                 //!< nonzero if EMG starts a run by itself

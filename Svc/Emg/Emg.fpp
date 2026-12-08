@@ -83,7 +83,7 @@ module Svc {
         # Ports
         # ----------------------------------------------------------------------
 
-        @ Rate group tick, 1 Hz. Ticks arriving while a test runs are dropped
+        @ Rate group tick, 1 Hz. Ticks arriving while a test runs wait in the queue and run after it; they are dropped only when the queue is full
         async input port schedIn: Svc.Sched drop
 
         @ Event packets from a Svc.ComSplitter on the EventManager PktSend stream
@@ -133,7 +133,7 @@ module Svc {
         # ----------------------------------------------------------------------
 
         @ Read the test control file and start running tests
-        async command START opcode 0x00
+        async command START opcode 0x00 hook
 
         @ Stop after the current test finishes. Sync so it takes effect while
         @ a test is running
@@ -144,22 +144,22 @@ module Svc {
         async command SET_START_POINT(
             suiteLine: U32  @< 1-based non-comment line in the control file
             testNum: U32    @< test number within that suite
-        ) opcode 0x02
+        ) opcode 0x02 hook
 
         @ Set how much detail the run log holds: 0 run and test results, 1 adds failed checks and test starts, 2 adds passed checks
         async command SET_VERBOSITY(
             level: U8  @< verbosity level
-        ) opcode 0x03
+        ) opcode 0x03 hook
 
         @ Set whether EMG starts by itself when the control file exists
         async command SET_AUTO_START(
             enable: Fw.Enabled  @< ENABLED to auto-start
-        ) opcode 0x04
+        ) opcode 0x04 hook
 
         @ Set whether EMG writes a log file for each run
         async command SET_LOG_ENABLED(
             enable: Fw.Enabled  @< ENABLED to write the log
-        ) opcode 0x05
+        ) opcode 0x05 hook
 
         # ----------------------------------------------------------------------
         # Events
@@ -189,14 +189,14 @@ module Svc {
         event TestStarted(
             suiteLine: U32  @< control file line of the suite
             testNum: U32    @< test number
-        ) severity activity low id 0x01 format "EMG test {} of suite line {} started"
+        ) severity activity low id 0x01 format "EMG suite line {} test {} started"
 
         @ A test finished
         event TestPassed(
             suiteLine: U32  @< control file line of the suite
             testNum: U32    @< test number
             checks: U32     @< checks executed
-        ) severity activity low id 0x02 format "EMG test {} of suite line {} passed ({} checks)"
+        ) severity activity low id 0x02 format "EMG suite line {} test {} passed ({} checks)"
 
         @ A test finished with errors
         event TestFailed(
@@ -204,7 +204,7 @@ module Svc {
             testNum: U32    @< test number
             checks: U32     @< checks executed
             errors: U32     @< checks that failed
-        ) severity warning high id 0x03 format "EMG test {} of suite line {} failed ({} checks, {} errors)"
+        ) severity warning high id 0x03 format "EMG suite line {} test {} failed ({} checks, {} errors)"
 
         @ A check failed
         event CheckFailed(
@@ -251,7 +251,7 @@ module Svc {
             expected: Fw.CmdResponse     @< response the test expected
             actual: Fw.CmdResponse       @< response that arrived
         ) severity warning low id 0x16 \
-            format "EMG command 0x{x} answered {}, expected {}" throttle 20
+            format "EMG command 0x{x} expected {}, answered {}" throttle 20
 
         @ A command sent by a test was not answered in time
         event CommandTimedOut(
@@ -304,6 +304,11 @@ module Svc {
         event CommandIgnored(
             runnerState: RunnerState  @< state that made it invalid
         ) severity warning low id 0x0E format "EMG command ignored in state {}"
+
+        @ An asynchronous command was refused because EMG's message queue was full. It was answered EXECUTION_ERROR
+        event CommandQueueFull(
+            opCode: U32  @< opcode of the command
+        ) severity warning low id 0x1F format "EMG queue full, command 0x{x} refused" throttle 5
 
         @ The STOP command was accepted
         event StopRequested(

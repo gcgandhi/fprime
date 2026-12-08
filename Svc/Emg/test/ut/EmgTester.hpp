@@ -378,6 +378,8 @@ class EmgTester : public EmgGTestBase {
     void runCountsPassAndFail();
     void runWaitsBetweenTests();
     void runEmitsEventsAndTelemetry();
+    void runRestoresThrottledEvents();
+    void commandsRefusedWhenQueueFull();
     void runClearsHistoryAroundTests();
     void runSuiteNotFound();
     void runMissingTestReported();

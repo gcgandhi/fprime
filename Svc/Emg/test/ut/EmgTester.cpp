@@ -4429,6 +4429,44 @@ void EmgTester::runEmitsEventsAndTelemetry() {
     ASSERT_TLM_TotalErrors(0, 0U);
 }
 
+void EmgTester::commandsRefusedWhenQueueFull() {
+    this->configureFresh();
+    this->clearHistory();
+    // Nothing dispatches, so each command stays in the queue
+    for (FwSizeType i = 0; i < TEST_INSTANCE_QUEUE_DEPTH; i++) {
+        this->sendCmd_SET_VERBOSITY(INSTANCE, CMD_SEQ, 1);
+    }
+    ASSERT_EVENTS_CommandQueueFull_SIZE(0);
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->sendCmd_SET_START_POINT(INSTANCE, CMD_SEQ, 1U, 1U);
+    this->sendCmd_SET_VERBOSITY(INSTANCE, CMD_SEQ, 1);
+    this->sendCmd_SET_AUTO_START(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    this->sendCmd_SET_LOG_ENABLED(INSTANCE, CMD_SEQ, Fw::Enabled::ENABLED);
+    ASSERT_EVENTS_CommandQueueFull_SIZE(5);
+    ASSERT_EVENTS_CommandQueueFull(0, Emg::OPCODE_START);
+    ASSERT_CMD_RESPONSE_SIZE(5);
+    ASSERT_CMD_RESPONSE(0, Emg::OPCODE_START, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
+    ASSERT_CMD_RESPONSE(4, Emg::OPCODE_SET_LOG_ENABLED, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
+}
+
+void EmgTester::runRestoresThrottledEvents() {
+    this->configureFresh();
+    this->configureRunnerWith("fixtureA 2\n");
+    this->clearHistory();
+    // CheckFailed is throttled at 20, so the 21st failure is silent
+    for (U32 i = 0; i < 21U; i++) {
+        ASSERT_FALSE(this->component.verifyEvent(0x10, nullptr, 0, NO_WAIT_MS, 70U + i));
+    }
+    ASSERT_EVENTS_CheckFailed_SIZE(20);
+    this->sendCmd_START(INSTANCE, CMD_SEQ);
+    this->dispatch();
+    ASSERT_TRUE(this->tickUntil(Emg_RunnerState::FINISHED, TICKS_PER_TEST));
+    this->clearHistory();
+    ASSERT_FALSE(this->component.verifyEvent(0x10, nullptr, 0, NO_WAIT_MS, 99U));
+    ASSERT_EVENTS_CheckFailed_SIZE(1);
+    ASSERT_EVENTS_CheckFailed(0, Emg_CheckCategory::EVENT, 0x10U, 99U);
+}
+
 void EmgTester::runClearsHistoryAroundTests() {
     this->configureFresh();
     this->configureRunnerWith("fixtureA 2\n");

@@ -194,7 +194,7 @@ class Emg final : public EmgComponentBase {
     //! Check that all of the data has been read or skipped, and that its hash is right, then close the product
     //!
     //! A test that does not call this has not checked the data hash, and reading stops being checked when the test
-    //! ends. The product is closed when the test ends whether or not this is called.
+    //! ends. The product stays open until the next product is found, a check fails, or the run is cleaned up.
     bool dpEnd(U32 line);
 
     //! Read everything and check only the data hash, then close the product; for a test that wants no values
@@ -406,6 +406,19 @@ class Emg final : public EmgComponentBase {
     void SET_AUTO_START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) override;
 
     void SET_LOG_ENABLED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) override;
+
+    // Overflow hooks run on the thread that sent the command, not EMG's thread, so they touch no runner state
+    void START_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void SET_START_POINT_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void SET_VERBOSITY_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void SET_AUTO_START_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void SET_LOG_ENABLED_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) override;
+
+    void commandQueueFull(FwOpcodeType opCode, U32 cmdSeq);
 
   private:
     // ----------------------------------------------------------------------

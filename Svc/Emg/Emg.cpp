@@ -864,6 +864,17 @@ bool Emg::beginRun() {
         return false;
     }
 
+    // Each run gets its own budget of throttled events; without this they stay silent for the rest of the boot
+    this->log_WARNING_LO_CheckFailed_ThrottleClear();
+    this->log_WARNING_LO_DpCheckFailed_ThrottleClear();
+    this->log_WARNING_LO_CommandResponseUnexpected_ThrottleClear();
+    this->log_WARNING_LO_CommandTimedOut_ThrottleClear();
+    this->log_WARNING_LO_CommandNotSent_ThrottleClear();
+    this->log_WARNING_LO_CommandQueueFull_ThrottleClear();
+    this->log_WARNING_LO_EventHistoryCleared_ThrottleClear();
+    this->log_WARNING_LO_EventPacketDropped_ThrottleClear();
+    this->log_WARNING_LO_LogFileFailed_ThrottleClear();
+
     {
         Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
@@ -1200,6 +1211,32 @@ void Emg::tlmTapIn_handler(FwIndexType portNum, FwChanIdType id, Fw::Time& timeT
 // Handler implementations for commands
 // ----------------------------------------------------------------------
 
+void Emg::commandQueueFull(FwOpcodeType opCode, U32 cmdSeq) {
+    this->log_WARNING_LO_CommandQueueFull(static_cast<U32>(opCode));
+    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+}
+
+void Emg::START_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) {
+    this->commandQueueFull(opCode, cmdSeq);
+}
+
+void Emg::SET_START_POINT_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) {
+    this->commandQueueFull(opCode, cmdSeq);
+}
+
+void Emg::SET_VERBOSITY_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) {
+    this->commandQueueFull(opCode, cmdSeq);
+}
+
+void Emg::SET_AUTO_START_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) {
+    this->commandQueueFull(opCode, cmdSeq);
+}
+
+void Emg::SET_LOG_ENABLED_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) {
+    this->commandQueueFull(opCode, cmdSeq);
+}
+
+
 void Emg::START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     if (!this->isRunnerQuiescent()) {
         this->log_WARNING_LO_CommandIgnored(this->m_runnerState);
@@ -1237,9 +1274,6 @@ void Emg::SET_START_POINT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 suiteL
     EmgPersistentState& persistent = this->state();
     persistent.nextSuiteLine = (suiteLine == 0U) ? 1U : suiteLine;
     persistent.nextTestNum = (testNum == 0U) ? 1U : testNum;
-    // The next run starts here, not from where the last one ended
-    persistent.lastSuiteLine = 0U;
-    persistent.lastTestNum = EmgPersistentState::NO_TEST;
     persistent.updateCrc();
     this->log_ACTIVITY_HI_StartPointSet(persistent.nextSuiteLine, persistent.nextTestNum);
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);

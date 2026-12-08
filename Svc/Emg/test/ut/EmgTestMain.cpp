@@ -711,6 +711,14 @@ TEST(Run, RunWaitsBetweenTests) {
 TEST(Run, RunEmitsEventsAndTelemetry) {
     Svc::EmgTester().runEmitsEventsAndTelemetry();
 }
+
+TEST(Run, RunRestoresThrottledEvents) {
+    Svc::EmgTester().runRestoresThrottledEvents();
+}
+
+TEST(Run, CommandsRefusedWhenQueueFull) {
+    Svc::EmgTester().commandsRefusedWhenQueueFull();
+}
 TEST(Run, RunClearsHistoryAroundTests) {
     Svc::EmgTester().runClearsHistoryAroundTests();
 }

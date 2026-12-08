@@ -26,6 +26,16 @@ Behavior that affects users:
 - A suite runs in the same process and with the same privileges as EMG. The suite directory must be protected as
   flight software is.
 
+**Why it is in `Svc`, and how it is kept out of flight.** EMG is a port of a heritage on-board test harness. It is a
+framework component because it needs the FATAL announce path (`fatalIn` and `fatalOut`), the event, telemetry and
+command streams, and the persistent-state allocator, which a deployment-level utility would have to wire up again. It
+runs code only after `configureRunner()` has been called with a control file and a loader; without that, `START`
+refuses. The friend hook in section 4.1 is not in EMG: it is a line that a component adds for itself if it wants to be
+tested. The build option `FPRIME_ENABLE_EMG` (`cmake/options.cmake`) is OFF by default, so a deployment builds none of
+EMG, its loaders or its tests unless it sets `-DFPRIME_ENABLE_EMG=ON`. The POSIX loader includes `dlfcn.h` and is not
+restricted by platform, and EMG does not link `dl`, so a deployment that turns it on for a platform without `dlopen`
+gets a build failure instead of a component that cannot load.
+
 ## 2. Requirements
 
 | Requirement | Description | Verification | Tests |
@@ -58,7 +68,7 @@ Behavior that affects users:
 | REQ-EMG-026 | `Svc::Emg` shall reach the operating system's object loading only through an `EmgSuiteLoader` interface with load, symbol lookup and unload operations on an opaque handle, which exposes no type specific to one platform's loader. A platform is supported by providing an implementation of it. | Unit Test, Inspection | Runner.RunnerBadSuiteTable, Runner.RunnerLoadStatusesMapped, Loader.* |
 | REQ-EMG-027 | `Svc::Emg` shall pass the loader the suite directory and the suite name, not a file path, so that each loader chooses the file name its platform requires. The POSIX loader shall use `dlopen`, `dlsym` and `dlclose` and load `<directory>/<suite>.so` (`.dylib` on macOS). | Unit Test | Loader.LoaderLoadsLooksUpUnloads, Loader.LoaderMissingFile, Loader.LoaderNotAnObject, Loader.LoaderNameTooLong, Loader.LoaderUnknownSymbol, Loader.LoaderUnloadWhenNotLoaded |
 | REQ-EMG-028 | `Svc::Emg` shall unload a suite's object file when its last test finishes, when the run ends, or when the run is stopped, after calling the suite's optional cleanup function if it has one. | Unit Test | Runner.RunnerWalksAllTests, Runner.RunnerCleanupOnlyWhenPresent, Runner.RunnerKeepsSuiteLoadedWithinALine |
-| REQ-EMG-029 | `Svc::Emg` shall take one suite directory in `configure()` and load every suite named in the control file from it. It shall look up the suite's registration function by the unmangled name `<suite>_emg_register` and its optional cleanup function by `<suite>_emg_cleanup`. | Unit Test | Runner.RunnerWalksAllTests, Runner.RunnerDirectoryTooLong, Runner.RunnerNoRegisterFunction, Runner.RunnerRegisterNameTooLong |
+| REQ-EMG-029 | `Svc::Emg` shall take one suite directory in `configureRunner()` and load every suite named in the control file from it. It shall look up the suite's registration function by the unmangled name `<suite>_emg_register` and its optional cleanup function by `<suite>_emg_cleanup`. | Unit Test | Runner.RunnerWalksAllTests, Runner.RunnerDirectoryTooLong, Runner.RunnerNoRegisterFunction, Runner.RunnerRegisterNameTooLong |
 | REQ-EMG-030 | The table returned by a suite's registration function shall carry a layout version. `Svc::Emg` shall reject a suite whose version it does not support, reporting `SuiteLoadFailed` with `REGISTER_FAILED`. | Unit Test | Runner.RunnerBadSuiteTable |
 | REQ-EMG-031 | `Svc::Emg` shall let a test request a system reset, declaring the reset as expected and writing that to memory, with a valid CRC, before the request is sent. Ending a run shall clear the declaration. | Unit Test | ResetRequest.RequestResetDeclaresBeforeSending, ResetRequest.RequestResetThenResume, ResetRequest.RequestResetPlatformDoesNothing, Run.RunResetExpectedClearedAtRunEnd |
 | REQ-EMG-032 | `Svc::Emg` shall refuse a test's command that does not fit in a command packet, sending nothing and reporting `CommandNotSent`. | Unit Test | Commanding.CmdTooLarge |
@@ -100,8 +110,11 @@ A suite is announced with `SuiteStarted` as it is loaded (its name, control file
 registers) and reported with `SuiteResult` when its last chosen test has run, with how many tests ran and how many
 failed. The channel `CurrentSuite` holds the name of the suite being run.
 
-Only the test itself blocks, and only EMG's own thread. `schedIn` is `async ... drop`, so ticks that arrive during a
-test are dropped instead of queueing.
+Only the test itself blocks, and only EMG's own thread. While a test runs, the queue keeps filling: `schedIn` is
+`async ... drop`, which drops a tick only when the queue is full, so ticks that arrive during a test wait and run
+after it. A long test therefore uses up part of the wait between the tests that follow. The deployment's queue depth
+for EMG should cover the longest test's ticks, pings and commands. When the queue is full, a ping or tick is dropped,
+and an asynchronous command is refused: its overflow hook logs `CommandQueueFull` and answers `EXECUTION_ERROR`.
 
 ### 3.3 Suite loading
 
@@ -392,7 +405,7 @@ Not provided in this version:
 - Console output. The run log is a file (section 7).
 - What resets the system. `resetRequest` is a port that a deployment connects to the platform's reset.
 - Loading a relocatable `.o` through the POSIX loader; suites there are shared objects.
-- Verification so far. The unit tests (292, one skipped on each platform) pass on macOS (Clang) and on Linux aarch64
+- Verification so far. The unit tests (294, one skipped on each platform) pass on macOS (Clang) and on Linux aarch64
   (GCC, in Docker). Linux GCC runs the log write-failure test, which writes to `/dev/full`; macOS skips it. The
   control file test for an unreadable file skips when run as root, as in Docker. The integration tests (9) pass on
   macOS and on Linux aarch64, where `demoSuite.so` is loaded with `dlopen` and the demo's data products and run log
