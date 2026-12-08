@@ -183,6 +183,20 @@ option(FPRIME_ENABLE_DIRECT_PORT_CALLS "Call port connections through symbols ra
 option(FPRIME_ENABLE_TEXT_LOGGERS "Enable text loggers in build" ON)
 
 ####
+# `FPRIME_ENABLE_EMG`:
+#
+# Svc::Emg loads test-suite object code into the running process (dlopen, or loadModule on VxWorks) and sits on the
+# FATAL announce path. It is meant for test deployments, so it is left out of the build unless asked for.
+#
+# **Values:**
+# - ON: build Svc::Emg and its unit tests
+# - OFF: (default) do not build Svc::Emg
+#
+# e.g. `-DFPRIME_ENABLE_EMG=ON`
+####
+option(FPRIME_ENABLE_EMG "Build Svc::Emg, which loads test suites at run time" OFF)
+
+####
 # `FPRIME_ENABLE_JSON_MODEL_GENERATION`:
 #
 # **Deprecated:** the FPP JSON model is deprecated in favor of the native FPP Python bindings
