@@ -26,15 +26,75 @@ Behavior that affects users:
 - A suite runs in the same process and with the same privileges as EMG. The suite directory must be protected as
   flight software is.
 
-**Why it is in `Svc`, and how it is kept out of flight.** EMG is a port of a heritage on-board test harness. It is a
-framework component because it needs the FATAL announce path (`fatalIn` and `fatalOut`), the event, telemetry and
-command streams, and the persistent-state allocator, which a deployment-level utility would have to wire up again. It
-runs code only after `configureRunner()` has been called with a control file and a loader; without that, `START`
+**Why it is in `Svc`, and how it is kept out of flight.** EMG is a framework component because it needs the FATAL
+announce path (`fatalIn` and `fatalOut`), the event, telemetry and command streams, and the persistent-state allocator,
+which a deployment-level utility would have to wire up again. It runs code only after `configureRunner()` has been called with a control file and a loader; without that, `START`
 refuses. The friend hook in section 4.1 is not in EMG: it is a line that a component adds for itself if it wants to be
 tested. The build option `FPRIME_ENABLE_EMG` (`cmake/options.cmake`) is OFF by default, so a deployment builds none of
 EMG, its loaders or its tests unless it sets `-DFPRIME_ENABLE_EMG=ON`. The POSIX loader includes `dlfcn.h` and is not
 restricted by platform, and EMG does not link `dl`, so a deployment that turns it on for a platform without `dlopen`
 gets a build failure instead of a component that cannot load.
+
+### 1.1 Context
+
+EMG sits beside the flight software in a deployment. It reads what the system reports (events, telemetry, data product
+files), drives the system with commands, and runs suites that it loads from disk. The labels on the arrows are EMG's
+port names.
+
+```mermaid
+flowchart LR
+    Operator["Operator / GDS"]
+    EMG["Svc::Emg"]
+
+    subgraph FSW["Flight software in the deployment"]
+        Ev["Event stream<br/>(split by Svc.ComSplitter)"]
+        Chan["Channel store"]
+        TlmS["Telemetry stream"]
+        Disp["Command dispatcher"]
+        Fatal["FATAL announce path"]
+        Plat["Platform reset"]
+    end
+
+    subgraph Disk["Files and memory"]
+        Dp["Data product directory"]
+        Ctl["Control file"]
+        Suites["Suite directory"]
+        Logs["Run log directory"]
+        Mem["Recoverable memory<br/>(Fw::MemAllocator)"]
+    end
+
+    Loader["EmgSuiteLoader<br/>dlopen or loadModule"]
+    Suite["Loaded suite<br/>(shared object or .o)"]
+
+    Operator -- "START, STOP, SET_*" --> EMG
+    EMG -- "events, telemetry" --> Operator
+
+    Ev -- "eventPktIn" --> EMG
+    Chan -- "tlmGet" --> EMG
+    TlmS -- "tlmTapIn" --> EMG
+    EMG -- "tlmTapOut" --> TlmS
+    EMG -- "cmdOut" --> Disp
+    Disp -- "cmdResponseIn" --> EMG
+    Fatal -- "fatalIn" --> EMG
+    EMG -- "fatalOut" --> Fatal
+    EMG -- "resetRequest" --> Plat
+
+    Dp -- "read directly" --> EMG
+    Ctl -- "read once per test" --> EMG
+    EMG -- "writes" --> Logs
+    Mem -- "restored at start" --> EMG
+    EMG -- "run position, counts,<br/>FATAL log" --> Mem
+
+    EMG -- "load, lookup, unload" --> Loader
+    Loader -- "opens from" --> Suites
+    Loader --> Suite
+    Suite -- "test API calls" --> EMG
+```
+
+A deployment connects the ports its suites need. A check that needs a port that is not connected fails and is reported
+(`CommandNotSent` with `NOT_CONNECTED` for `cmdOut`, `ResetNotConnected` for `resetRequest`). `tlmTapIn` and `tlmTapOut` are
+optional: without the tap, a test cannot check that a value was ever seen. The data product directory, the control file,
+the suites and the logs are reached through `Os::File` and the loader, not through ports.
 
 ## 2. Requirements
 
@@ -208,6 +268,72 @@ carries on may call `setResetExpected(false)` to withdraw it sooner.
 What resets the system is outside EMG. `resetRequest` is a port, and a deployment connects it to whatever resets the
 processor on that platform.
 
+### 3.8 Overall flow: loading and reset
+
+This section ties together sections 3.1 to 3.7. The flow below runs from the boot of the process, through a run, to a
+test that asks for a reset and the resumption that follows. The step that makes resumption work is marked: the position
+is written to recoverable memory before the test runs.
+
+```mermaid
+flowchart TD
+    Boot(["Process starts: configure()"]) --> Rec{"Memory recoverable,<br/>CRC and ranges valid?"}
+    Rec -- "yes" --> Keep["Keep persistent state<br/>(position, counts, runInProgress)"]
+    Rec -- "no" --> Init["Initialize persistent state<br/>PersistentStateInitialized"]
+    Keep --> Fat{"FATAL log valid?"}
+    Init --> Fat
+    Fat -- "yes" --> Rep["SavedFatal for each unreported FATAL;<br/>put back in the event history"]
+    Fat -- "no" --> Fresh["Initialize FATAL log"]
+    Rep --> Idle(["IDLE"])
+    Fresh --> Idle
+
+    Idle --> Go{"START command, or<br/>auto-start on a tick"}
+    Go --> Begin["beginRun: runner configured?<br/>control file readable, has tests?"]
+    Begin -- "no" --> Refuse["ControlFileFailed or<br/>RunnerNotConfigured; stay IDLE"]
+    Begin -- "yes" --> Acc{"First run this boot,<br/>and runInProgress set?"}
+    Acc -- "yes" --> Resumed["ResumedAfterReset(expected)<br/>unexpected: UnexpectedReset + RESET error"]
+    Acc -- "no" --> Pos
+    Resumed --> Pos["Position from persistent state<br/>(line 0 becomes line 1)<br/>runInProgress = 1"]
+    Pos --> Run(["RUNNING"])
+
+    Run --> Stop1{"STOP requested?"}
+    Stop1 -- "yes" --> End
+    Stop1 -- "no" --> Next["Read the control file line<br/>at nextSuiteLine"]
+    Next --> Kind{"Line result"}
+    Kind -- "no more lines" --> End
+    Kind -- "read error" --> Fail["failRun: ControlFileFailed"]
+    Kind -- "test line" --> Loaded{"Suite already loaded<br/>for this line?"}
+    Loaded -- "no" --> Load["Loader opens the suite;<br/>look up name_emg_register;<br/>check the suite table"]
+    Load -- "failed" --> Fail2["failRun: SuiteLoadFailed"]
+    Load -- "ok" --> Pick
+    Loaded -- "yes" --> Pick{"Test named by the line<br/>is in the suite?"}
+    Pick -- "no" --> Fail3["failRun: TestNotInSuite"]
+    Pick -- "yes" --> Adv["Advance position, update CRC<br/>BEFORE the test runs"]
+    Adv --> Test["Run the test<br/>(blocks EMG's thread)"]
+    Test --> Rq{"Test called<br/>requestReset?"}
+    Rq -- "yes" --> Exp["resetExpected = 1, CRC<br/>then send on resetRequest"]
+    Exp --> Dead(["System resets: the process ends"])
+    Dead -. "restart" .-> Boot
+    Rq -- "no" --> Fin["finishTest: last test of the line?<br/>run name_emg_cleanup, unload"]
+    Fin --> More{"Next line readable,<br/>and more lines?"}
+    More -- "error" --> Fail
+    More -- "no more" --> End
+    More -- "yes" --> Stop2{"STOP requested?"}
+    Stop2 -- "yes" --> End
+    Stop2 -- "no" --> Wait(["WAITING: WAIT_BETWEEN_TESTS_SEC ticks"])
+    Wait --> Run
+
+    Fail --> End
+    Fail2 --> End
+    Fail3 --> End
+    End["endRun: unload suite, runInProgress = 0,<br/>RunFinished"] --> Done(["FINISHED"])
+    Done --> Go
+```
+
+Reading the flow across a reset: the test that asked for the reset is already behind the position, so the restart
+resumes at the following test. `runInProgress` is still set, so the first run of the new boot reports
+`ResumedAfterReset`, and whether `resetExpected` was set decides if that is an error. Nothing about a suite survives a
+reset: it is loaded again, and its cleanup function did not run for the test that was interrupted.
+
 ## 4. Writing a suite
 
 A suite is one source file built as a shared object named after the suite. It exports a registration function, and
@@ -271,8 +397,8 @@ back in the event history (section 3.5), and the first test of the resumed run k
 
 ### 4.1 Reaching a component's private members
 
-A C test harness reads and writes the program's globals. A C++ component keeps its state private, and a suite is a
-separate object file loaded while the system runs, so it needs a way in that does not change the component.
+A C++ component keeps its state private, and a suite is a separate object file loaded while the system runs, so a suite
+needs a way in that does not change the component.
 
 C++ access control is checked when a file is compiled, not when it is loaded. A suite compiled with the component's
 header is therefore allowed to touch a private member if the component's class names the suite's class as a `friend`.
