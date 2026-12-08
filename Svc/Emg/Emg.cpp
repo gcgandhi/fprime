@@ -19,14 +19,13 @@ Emg::Emg(const char* const compName)
     : EmgComponentBase(compName),
       m_memId(0),
       m_allocator(nullptr),
-      m_state(nullptr),
+      m_block(nullptr),
       m_stateSize(0),
       m_runnerState(Emg_RunnerState::IDLE),
       m_history(),
       m_cmdTracker(),
       m_nextContext(1),
       m_tlmHistory(),
-      m_stateLock(),
       m_controlFile(),
       m_log(),
       m_logDirectory(),
@@ -41,16 +40,15 @@ Emg::Emg(const char* const compName)
       m_resetAccounted(false),
       m_autoStartTried(false),
       m_keepHistoryOnce(false),
-      m_stopLock(),
       m_stopRequested(false) {}
 
 Emg::~Emg() {
     // cleanup() must have returned the memory; a leak here is a programming error
-    FW_ASSERT(this->m_state == nullptr);
+    FW_ASSERT(this->m_block == nullptr);
 }
 
 void Emg::configure(FwEnumStoreType memId, Fw::MemAllocator& allocator) {
-    FW_ASSERT(this->m_state == nullptr);
+    FW_ASSERT(this->m_block == nullptr);
     this->m_memId = memId;
     this->m_allocator = &allocator;
     // Configuring starts a boot: nothing from before it, other than the persistent state, carries over
@@ -62,10 +60,7 @@ void Emg::configure(FwEnumStoreType memId, Fw::MemAllocator& allocator) {
     this->m_suiteName[0] = '\0';
     this->m_suiteTestsRun = 0;
     this->m_suiteTestsFailed = 0;
-    {
-        Os::ScopeLock lock(this->m_stopLock);
-        this->m_stopRequested = false;
-    }
+    this->m_stopRequested = false;
     this->m_history.clear();
     this->m_tlmHistory.clear();
     this->m_cmdTracker.disarm();
@@ -74,21 +69,29 @@ void Emg::configure(FwEnumStoreType memId, Fw::MemAllocator& allocator) {
     this->m_log.close();
 
     bool recoverable = false;
-    FwSizeType size = sizeof(EmgPersistentState);
+    FwSizeType size = sizeof(EmgPersistentBlock);
     void* const memory = allocator.allocate(memId, size, recoverable);
     FW_ASSERT(memory != nullptr);
-    FW_ASSERT(size >= sizeof(EmgPersistentState), static_cast<FwAssertArgType>(size));
+    FW_ASSERT(size >= sizeof(EmgPersistentBlock), static_cast<FwAssertArgType>(size));
     this->m_stateSize = size;
-    // The allocator returns memory aligned for any object, and the state is a standard-layout type of fixed-width
+    // The allocator returns memory aligned for any object, and the block is a standard-layout type of fixed-width
     // fields whose bytes are validated before use
-    this->m_state = static_cast<EmgPersistentState*>(memory);
+    this->m_block = static_cast<EmgPersistentBlock*>(memory);
 
-    // Recoverable memory may hold anything after a reset, so it is trusted only when it is also intact and usable
-    const bool resume = recoverable && this->m_state->isIntact() && this->m_state->isInRange();
+    // Recoverable memory may hold anything after a reset, so it is trusted only when it is also intact and usable.
+    // The two parts are judged apart so that damage to one does not discard the other.
+    const bool resume = recoverable && this->m_block->state.isIntact() && this->m_block->state.isInRange();
     if (!resume) {
-        this->m_state->initialize();
+        this->m_block->state.initialize();
+    }
+    const bool fatalsValid = recoverable && this->m_block->fatals.isValid();
+    if (!fatalsValid) {
+        this->m_block->fatals.initialize();
+    }
+    if (!resume) {
         this->log_ACTIVITY_HI_PersistentStateInitialized(recoverable);
-    } else {
+    }
+    if (fatalsValid) {
         this->reportSavedFatals();
     }
 }
@@ -97,10 +100,10 @@ void Emg::cleanup() {
     this->m_runner.unloadSuite();
     this->m_dpReader.close();
     this->m_log.close();
-    if (this->m_state != nullptr) {
+    if (this->m_block != nullptr) {
         FW_ASSERT(this->m_allocator != nullptr);
-        this->m_allocator->deallocate(this->m_memId, this->m_state);
-        this->m_state = nullptr;
+        this->m_allocator->deallocate(this->m_memId, this->m_block);
+        this->m_block = nullptr;
         this->m_stateSize = 0;
     }
 }
@@ -146,7 +149,6 @@ bool Emg::configureDataProducts(const char* directory) {
 }
 
 void Emg::setResetExpected(bool expected) {
-    Os::ScopeLock lock(this->m_stateLock);
     EmgPersistentState& persistent = this->state();
     persistent.resetExpected = expected ? 1U : 0U;
     // Written through to memory before returning: a test that calls this then resets must find it afterwards
@@ -545,7 +547,6 @@ void Emg::wait(U32 durationMs) {
 void Emg::addErrors(U32 count) {
     const FwSizeType index = static_cast<FwSizeType>(Emg_CheckCategory::EXTERNAL);
     FW_ASSERT(index < EMG_CHECK_CATEGORY_COUNT, static_cast<FwAssertArgType>(index));
-    Os::ScopeLock lock(this->m_stateLock);
     EmgPersistentState& persistent = this->state();
     // Saturating, so a test that adds a huge count cannot wrap the total back to a pass
     const U32 room = 0xFFFFFFFFU - persistent.checksFailed[index];
@@ -599,10 +600,10 @@ void Emg::clearTlmSamples() {
 // ----------------------------------------------------------------------
 
 EmgPersistentState& Emg::state() {
-    FW_ASSERT(this->m_state != nullptr);
+    FW_ASSERT(this->m_block != nullptr);
     // The stored counts and indices bound array accesses, and memory can change after the check in configure()
-    FW_ASSERT(this->m_state->isInRange());
-    return *this->m_state;
+    FW_ASSERT(this->m_block->state.isInRange());
+    return this->m_block->state;
 }
 
 namespace {
@@ -633,7 +634,6 @@ void Emg::logWrite(U8 level, const char* text) {
     }
     U32 verbosity = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         verbosity = this->state().verbosity;
     }
     if (level > verbosity) {
@@ -664,7 +664,6 @@ void Emg::openLog() {
     this->m_log.close();
     U32 runSeconds = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         if (persistent.logEnabled == 0U) {
             return;
@@ -705,7 +704,6 @@ void Emg::recordCheck(Emg_CheckCategory category, bool passed, FwEventIdType che
     // The category indexes the counter arrays
     FW_ASSERT(index < EMG_CHECK_CATEGORY_COUNT, static_cast<FwAssertArgType>(index));
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         persistent.checksExecuted[index]++;
         if (!passed) {
@@ -738,22 +736,10 @@ bool Emg::waitForEvent(FwEventIdType id, const U8* expected, FwSizeType expected
 
 void Emg::reportSavedFatals() {
     U32 ids[Svc::EmgCfg::MAX_FATALS_SAVED] = {};
-    U32 count = 0;
-    {
-        Os::ScopeLock lock(this->m_stateLock);
-        EmgPersistentState& persistent = this->state();
-        count = persistent.numFatals;
-        const U32 capacity = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED);
-        FW_ASSERT(count <= capacity, static_cast<FwAssertArgType>(count));
-        // A full ring starts at the entry after the newest; a partly full one starts at 0
-        const U32 oldest = (count < capacity) ? 0U : ((persistent.fatalTail + 1U) % capacity);
-        for (U32 i = 0; i < count; i++) {
-            ids[i] = persistent.fatalIds[(oldest + i) % capacity];
-        }
-        persistent.numFatals = 0U;
-        persistent.fatalTail = 0U;
-        persistent.updateCrc();
-    }
+    FW_ASSERT(this->m_block != nullptr);
+    // drain() marks them reported, so each is reported once
+    const U32 count = this->m_block->fatals.drain(ids);
+    FW_ASSERT(count <= static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED), static_cast<FwAssertArgType>(count));
     this->m_keepHistoryOnce = (count > 0U);
     // The original time was not saved, so the events are stamped with the time of this restart
     const Fw::Time now = this->getTime();
@@ -816,8 +802,6 @@ void Emg::setRunnerState(Emg_RunnerState runnerState) {
 }
 
 bool Emg::stopRequested() const {
-    // const_cast: Os::Mutex locking is not const, and this reads one flag; the flag itself is not modified here
-    Os::ScopeLock lock(const_cast<Os::Mutex&>(this->m_stopLock));
     return this->m_stopRequested;
 }
 
@@ -829,7 +813,6 @@ void Emg::accountForReset() {
     bool resumed = false;
     bool expected = false;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         resumed = (persistent.runInProgress != 0U);
         expected = (persistent.resetExpected != 0U);
@@ -878,7 +861,6 @@ bool Emg::beginRun() {
     this->log_WARNING_LO_LogFileFailed_ThrottleClear();
 
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         // A new run is named by when it begins; a run resuming after a reset keeps the name it had, so it appends to
         // the same file. This holds even when the time is 0, as it is before the clock is set.
@@ -892,7 +874,6 @@ bool Emg::beginRun() {
     U32 line = 0;
     U32 test = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         // A run that is not resuming starts its counts afresh; one that is resuming keeps what it has
         if (persistent.runInProgress == 0U) {
@@ -908,10 +889,7 @@ bool Emg::beginRun() {
         line = persistent.nextSuiteLine;
         test = persistent.nextTestNum;
     }
-    {
-        Os::ScopeLock lock(this->m_stopLock);
-        this->m_stopRequested = false;
-    }
+    this->m_stopRequested = false;
     this->m_waitTicks = 0;
     this->m_suiteName[0] = '\0';
     this->m_suiteTestsRun = 0;
@@ -929,7 +907,6 @@ void Emg::maybeAutoStart() {
     }
     bool enabled = false;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         enabled = (this->state().autoStart != 0U);
     }
     if (!enabled || !this->m_runner.isConfigured() || !this->m_controlFile.exists()) {
@@ -948,7 +925,6 @@ void Emg::endRun(bool stopped) {
     U32 tests = 0;
     U32 errors = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         tests = persistent.testsRun;
         errors = persistent.totalFailed();
@@ -984,7 +960,6 @@ void Emg::failRun(const EmgNext& next) {
 }
 
 U32 Emg::testsFailedSoFar() {
-    Os::ScopeLock lock(this->m_stateLock);
     return this->state().testsFailed;
 }
 
@@ -996,7 +971,6 @@ void Emg::runChosenTest(const EmgNext& chosen) {
     U32 executedBefore = 0;
     U32 failedBefore = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         const EmgPersistentState& persistent = this->state();
         executedBefore = persistent.totalExecuted();
         failedBefore = persistent.totalFailed();
@@ -1017,7 +991,6 @@ void Emg::runChosenTest(const EmgNext& chosen) {
     U32 checks = 0;
     U32 errors = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         checks = persistent.totalExecuted() - executedBefore;
         errors = persistent.totalFailed() - failedBefore;
@@ -1063,7 +1036,6 @@ void Emg::stepRunner() {
 
     EmgPersistentState snapshot{};
     {
-        Os::ScopeLock lock(this->m_stateLock);
         snapshot = this->state();
     }
     const EmgNext next = this->m_runner.next(snapshot);
@@ -1081,7 +1053,6 @@ void Emg::stepRunner() {
     EmgControlFileStatus after = EmgControlFileStatus::OK;
     U32 badLine = 0;
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         after = this->m_runner.advance(persistent, next, badLine);
         persistent.updateCrc();
@@ -1118,7 +1089,6 @@ void Emg::stepRunner() {
     }
 
     {
-        Os::ScopeLock lock(this->m_stateLock);
         const EmgPersistentState& persistent = this->state();
         this->tlmWrite_TestsRun(persistent.testsRun);
         this->tlmWrite_TestsPassed(persistent.testsPassed);
@@ -1170,20 +1140,9 @@ void Emg::eventPktIn_handler(FwIndexType portNum, Fw::ComBuffer& data, U32 conte
 }
 
 void Emg::fatalIn_handler(FwIndexType portNum, FwEventIdType Id) {
-    {
-        Os::ScopeLock lock(this->m_stateLock);
-        EmgPersistentState& persistent = this->state();
-        const U32 capacity = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED);
-        // The first entry goes at 0; after that each entry goes after the newest, overwriting the oldest when full
-        const U32 next = (persistent.numFatals == 0U) ? 0U : ((persistent.fatalTail + 1U) % capacity);
-        FW_ASSERT(next < capacity, static_cast<FwAssertArgType>(next));
-        persistent.fatalIds[next] = static_cast<U32>(Id);
-        persistent.fatalTail = next;
-        if (persistent.numFatals < capacity) {
-            persistent.numFatals++;
-        }
-        persistent.updateCrc();
-    }
+    // No lock: this runs on whatever thread hit the FATAL, which may already be failing, and it must not block
+    FW_ASSERT(this->m_block != nullptr);
+    this->m_block->fatals.add(static_cast<U32>(Id));
     // Forwarded after saving, so wiring EMG in never hides a FATAL
     if (this->isConnected_fatalOut_OutputPort(0)) {
         this->fatalOut_out(0, Id);
@@ -1254,10 +1213,7 @@ void Emg::START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 }
 
 void Emg::stop() {
-    {
-        Os::ScopeLock lock(this->m_stopLock);
-        this->m_stopRequested = true;
-    }
+    this->m_stopRequested = true;
     this->log_ACTIVITY_HI_StopRequested(this->m_runnerState.load());
 }
 
@@ -1272,7 +1228,6 @@ void Emg::SET_START_POINT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 suiteL
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
         return;
     }
-    Os::ScopeLock lock(this->m_stateLock);
     EmgPersistentState& persistent = this->state();
     persistent.nextSuiteLine = (suiteLine == 0U) ? 1U : suiteLine;
     persistent.nextTestNum = testNum;
@@ -1286,7 +1241,6 @@ void Emg::SET_VERBOSITY_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 level) {
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
         return;
     }
-    Os::ScopeLock lock(this->m_stateLock);
     EmgPersistentState& persistent = this->state();
     persistent.verbosity = level;
     persistent.updateCrc();
@@ -1296,7 +1250,6 @@ void Emg::SET_VERBOSITY_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 level) {
 
 void Emg::SET_AUTO_START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) {
     // An out-of-range enum is rejected by the generated deserializer before this handler runs
-    Os::ScopeLock lock(this->m_stateLock);
     EmgPersistentState& persistent = this->state();
     persistent.autoStart = (enable == Fw::Enabled::ENABLED) ? 1U : 0U;
     persistent.updateCrc();
@@ -1307,7 +1260,6 @@ void Emg::SET_AUTO_START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::E
 void Emg::SET_LOG_ENABLED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::Enabled& enable) {
     // An out-of-range enum is rejected by the generated deserializer before this handler runs
     {
-        Os::ScopeLock lock(this->m_stateLock);
         EmgPersistentState& persistent = this->state();
         persistent.logEnabled = (enable == Fw::Enabled::ENABLED) ? 1U : 0U;
         persistent.updateCrc();

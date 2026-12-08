@@ -106,6 +106,9 @@ class EmgTester : public EmgGTestBase {
     void fatalsSaved();
     void fatalsWrap();
     void fatalsReportedAfterReset();
+    void fatalsTornSlotSkipped();
+    void fatalsDamageKeepsState();
+    void fatalsConcurrentWriters();
     void telemetryWritten();
 
     // ----------------------------------------------------------------------
@@ -145,6 +148,14 @@ class EmgTester : public EmgGTestBase {
     // ----------------------------------------------------------------------
     void tlmHistoryRecords();
     void tlmHistoryWraps();
+    void eventHistoryCorruptCountOnAdd();
+    void eventHistoryCorruptCountOnCountById();
+    void eventHistoryCorruptCountOnFind();
+    void eventHistoryCorruptArgSizeOnFind();
+    void tlmHistoryCorruptHeadOnAdd();
+    void tlmHistoryCorruptCountOnAdd();
+    void tlmHistoryCorruptHeadOnGet();
+    void tlmHistoryCorruptCountOnGet();
     void tlmHistoryTruncates();
     void tlmHistoryClear();
     void waitExpires();
@@ -508,6 +519,7 @@ class EmgTester : public EmgGTestBase {
     void sendEvent(FwEventIdType id, const U8* args, FwSizeType argSize);
     void dispatch();
     EmgPersistentState& persistent();
+    EmgFatalLog& fatals();
 
     Emg component;
     RecoverableAllocator allocator;

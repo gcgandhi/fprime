@@ -23,7 +23,7 @@ static_assert(LINE_SIZE > 8, "MAX_LOG_LINE must hold a timestamp and a few chara
 
 }  // namespace
 
-EmgLog::EmgLog() : m_file(), m_open(false), m_full(false), m_bytes(0), m_lock() {}
+EmgLog::EmgLog() : m_file(), m_open(false), m_full(false), m_bytes(0) {}
 
 EmgLog::~EmgLog() {
     this->close();
@@ -56,7 +56,6 @@ EmgLogStatus EmgLog::open(const char* directory, U32 runSeconds) {
 EmgLogStatus EmgLog::openPath(const char* path) {
     FW_ASSERT(path != nullptr);
     this->close();
-    Os::ScopeLock lock(this->m_lock);
     if (this->m_file.open(path, Os::File::OPEN_APPEND) != Os::File::OP_OK) {
         return EmgLogStatus::OPEN_FAILED;
     }
@@ -72,7 +71,6 @@ EmgLogStatus EmgLog::openPath(const char* path) {
 }
 
 void EmgLog::close() {
-    Os::ScopeLock lock(this->m_lock);
     if (this->m_open) {
         this->m_file.close();
         this->m_open = false;
@@ -82,18 +80,15 @@ void EmgLog::close() {
 }
 
 bool EmgLog::isOpen() const {
-    Os::ScopeLock lock(this->m_lock);
     return this->m_open;
 }
 
 FwSizeType EmgLog::bytesWritten() const {
-    Os::ScopeLock lock(this->m_lock);
     return this->m_bytes;
 }
 
 EmgLogStatus EmgLog::write(const Fw::Time& time, const char* text) {
     FW_ASSERT(text != nullptr);
-    Os::ScopeLock lock(this->m_lock);
     if (!this->m_open) {
         return EmgLogStatus::NOT_OPEN;
     }

@@ -57,30 +57,38 @@ EmgEventAddResult EmgEventHistory::store(FwEventIdType id,
                                          FwSizeType argSizeInPacket,
                                          FwSizeType& cleared) {
     FW_ASSERT((args != nullptr) || (stored == 0));
-    Os::ScopeLock lock(this->m_lock);
-    // The count bounds every access below, and memory can change after construction
-    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
-              static_cast<FwAssertArgType>(this->m_count));
+    FW_ASSERT(stored <= sizeof(this->m_entries[0].args), static_cast<FwAssertArgType>(stored));
+    static_assert(Svc::EmgCfg::MAX_EVENTS > 0, "a cleared history must have room for the new event");
     EmgEventAddResult result = EmgEventAddResult::RECORDED;
-    if (this->m_count == static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS)) {
-        cleared = this->m_count;
-        this->m_count = 0;
-        this->m_overflows++;
-        result = EmgEventAddResult::RECORDED_CLEARED;
+    FwSizeType observedCount = 0;
+    bool sound = false;
+    {
+        Os::ScopeLock lock(this->m_lock);
+        // The count bounds every access below, and memory can change after construction. It is checked under the
+        // lock but asserted after it: an assert is a FATAL, which may reach eventPktIn on this thread and wait on
+        // the lock still held here.
+        observedCount = this->m_count;
+        sound = (observedCount <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS));
+        if (sound) {
+            if (this->m_count == static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS)) {
+                cleared = this->m_count;
+                this->m_count = 0;
+                this->m_overflows++;
+                result = EmgEventAddResult::RECORDED_CLEARED;
+            }
+            Entry& entry = this->m_entries[this->m_count];
+            entry.id = id;
+            entry.time = time;
+            entry.argSize = stored;
+            entry.argSizeInPacket = argSizeInPacket;
+            if (stored > 0) {
+                (void)::memcpy(entry.args, args, static_cast<size_t>(stored));
+            }
+            this->m_count++;
+            this->m_totalAdded++;
+        }
     }
-    FW_ASSERT(this->m_count < static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
-              static_cast<FwAssertArgType>(this->m_count));
-    Entry& entry = this->m_entries[this->m_count];
-    entry.id = id;
-    entry.time = time;
-    entry.argSize = stored;
-    entry.argSizeInPacket = argSizeInPacket;
-    if (stored > 0) {
-        FW_ASSERT(stored <= sizeof(entry.args), static_cast<FwAssertArgType>(stored));
-        (void)::memcpy(entry.args, args, static_cast<size_t>(stored));
-    }
-    this->m_count++;
-    this->m_totalAdded++;
+    FW_ASSERT(sound, static_cast<FwAssertArgType>(observedCount));
     return result;
 }
 
@@ -95,39 +103,56 @@ FwSizeType EmgEventHistory::count() const {
 }
 
 FwSizeType EmgEventHistory::countById(FwEventIdType id) const {
-    Os::ScopeLock lock(this->m_lock);
-    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
-              static_cast<FwAssertArgType>(this->m_count));
     FwSizeType matches = 0;
-    for (FwSizeType i = 0; i < this->m_count; i++) {
-        if (this->m_entries[i].id == id) {
-            matches++;
+    FwSizeType observedCount = 0;
+    bool sound = false;
+    {
+        Os::ScopeLock lock(this->m_lock);
+        observedCount = this->m_count;
+        sound = (observedCount <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS));
+        for (FwSizeType i = 0; sound && (i < this->m_count); i++) {
+            if (this->m_entries[i].id == id) {
+                matches++;
+            }
         }
     }
+    // Asserted after the lock is released; see store()
+    FW_ASSERT(sound, static_cast<FwAssertArgType>(observedCount));
     return matches;
 }
 
 bool EmgEventHistory::find(FwEventIdType id, const U8* expected, FwSizeType expectedSize) const {
     FW_ASSERT((expected != nullptr) || (expectedSize == 0));
-    Os::ScopeLock lock(this->m_lock);
-    FW_ASSERT(this->m_count <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS),
-              static_cast<FwAssertArgType>(this->m_count));
-    // Newest first, so a test that clears nothing still sees the latest occurrence
-    for (FwSizeType i = this->m_count; i > 0; i--) {
-        const Entry& entry = this->m_entries[i - 1];
-        if (entry.id != id) {
-            continue;
-        }
-        // Arguments beyond what was stored cannot be compared, so a longer expectation never matches
-        if (expectedSize > entry.argSize) {
-            continue;
-        }
-        FW_ASSERT(entry.argSize <= sizeof(entry.args), static_cast<FwAssertArgType>(entry.argSize));
-        if ((expectedSize == 0) || (::memcmp(entry.args, expected, static_cast<size_t>(expectedSize)) == 0)) {
-            return true;
+    bool found = false;
+    FwSizeType observedCount = 0;
+    FwSizeType observedArgSize = 0;
+    bool sound = false;
+    {
+        Os::ScopeLock lock(this->m_lock);
+        observedCount = this->m_count;
+        sound = (observedCount <= static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS));
+        // Newest first, so a test that clears nothing still sees the latest occurrence
+        for (FwSizeType i = sound ? this->m_count : 0; (i > 0) && !found && sound; i--) {
+            const Entry& entry = this->m_entries[i - 1];
+            if (entry.id != id) {
+                continue;
+            }
+            // Arguments beyond what was stored cannot be compared, so a longer expectation never matches
+            if (expectedSize > entry.argSize) {
+                continue;
+            }
+            // The stored size bounds the comparison below
+            if (entry.argSize > sizeof(entry.args)) {
+                observedArgSize = entry.argSize;
+                sound = false;
+                break;
+            }
+            found = (expectedSize == 0) || (::memcmp(entry.args, expected, static_cast<size_t>(expectedSize)) == 0);
         }
     }
-    return false;
+    // Asserted after the lock is released; see store()
+    FW_ASSERT(sound, static_cast<FwAssertArgType>(observedCount), static_cast<FwAssertArgType>(observedArgSize));
+    return found;
 }
 
 U32 EmgEventHistory::totalAdded() const {

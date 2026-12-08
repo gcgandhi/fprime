@@ -47,7 +47,7 @@ gets a build failure instead of a component that cannot load.
 | REQ-EMG-005 | When the event history is full, `Svc::Emg` shall discard all recorded events, emit `EventHistoryCleared`, and then record the new event. | Unit Test | Events.HistoryClearsWhenFull, Events.EventPacketCleared |
 | REQ-EMG-006 | `Svc::Emg` shall let a test verify that an event with a given id was recorded, optionally with expected argument values, given either as raw bytes or as typed values serialized as the event serializes them, waiting up to a test-supplied timeout. Verifying that an event was not recorded shall also be supported. | Unit Test | Events.HistoryMatchesArguments, Events.VerifyEventFound, Events.VerifyEventArguments, Events.VerifyEventTimesOut, Events.VerifyEventArrivesLate, Events.VerifyEventAbsent, Events.VerifyEventAbsentFails, Audit.TypedEventArgs, Audit.TypedEventArgsMismatch, Audit.TypedEventArgsTooLarge, Audit.TypedEventArgsString, Audit.MacrosCaptureLine |
 | REQ-EMG-007 | `Svc::Emg` shall let a test count recorded events by id and clear the event history. It shall clear the event history and the telemetry tap's samples before and after each test, except that the first test after a reset keeps the FATALs put back in the history. | Unit Test | Events.HistoryRecordsAndCounts, Events.HistoryClear, Events.VerifyEventAbsentFails, Run.RunClearsHistoryAroundTests, Audit.TelemetrySamplesClearedAfterTest, Audit.FatalsKeptForFirstTestOnly |
-| REQ-EMG-008 | `Svc::Emg` shall save the id of each FATAL event announced on `fatalIn` into persistent state, keeping the latest `EmgCfg::MAX_FATALS_SAVED`, and shall then forward it on `fatalOut`. After a reset it shall report the saved ids with `SavedFatal`, once each, and put each back in the event history so a test can verify it. | Unit Test | Events.FatalsSaved, Events.FatalsWrap, Events.FatalsReportedAfterReset, Audit.FatalsPutBackInHistory, Audit.FatalsKeptForFirstTestOnly, Audit.NoFatalsMeansNoKeep, PassThrough.FatalForwarded, PassThrough.UnconnectedForwardsAreHarmless |
+| REQ-EMG-008 | `Svc::Emg` shall save the id of each FATAL event announced on `fatalIn` into a log in memory that survives a reset, keeping the latest `EmgCfg::MAX_FATALS_SAVED`, without taking a lock, and shall then forward it on `fatalOut`. The log shall be validated apart from the rest of the persistent state, so damage to one does not discard the other, and a saved id that was torn or overwritten shall be skipped. After a reset it shall report the saved ids with `SavedFatal`, once each, and put each back in the event history so a test can verify it. | Unit Test | Events.FatalsSaved, Events.FatalsWrap, Events.FatalsTornSlotSkipped, Events.FatalsDamageKeepsState, Events.FatalsConcurrentWriters, Events.FatalsReportedAfterReset, Audit.FatalsPutBackInHistory, Audit.FatalsKeptForFirstTestOnly, Audit.NoFatalsMeansNoKeep, PassThrough.FatalForwarded, PassThrough.UnconnectedForwardsAreHarmless |
 | REQ-EMG-009 | `Svc::Emg` shall let a test get a telemetry channel's current value through `tlmGet`, and verify it equals an expected value, waiting up to a test-supplied timeout. Integer checks shall support an optional bit mask and floating-point checks a tolerance. | Unit Test | Telemetry.VerifyTlmExact, Telemetry.VerifyTlmMismatch, Telemetry.VerifyTlmArrivesLate, Telemetry.VerifyTlmMasked, Telemetry.VerifyTlmNear, Telemetry.VerifyTlmNearRejectsNan, Telemetry.GetTlmReads |
 | REQ-EMG-010 | `Svc::Emg` shall record a failed check, rather than a match, when a channel has never been written, when `tlmGet` is not connected, or when the value's serialized size is not the size of the type the test expects. | Unit Test | Telemetry.VerifyTlmWrongSize, Telemetry.VerifyTlmNoValue, Telemetry.VerifyTlmNotConnected, Telemetry.GetTlmFails |
 | REQ-EMG-011 | `Svc::Emg` shall record the last value seen per channel from `tlmTapIn`, forward each value on `tlmTapOut`, and let a test verify that a value was ever seen. | Unit Test | Telemetry.TlmSeenFindsEarlierValue, Telemetry.TlmSeenMissesUnsentValue, Telemetry.TlmTapRecordsAndForwards, Telemetry.TlmSamplesClear, Telemetry.TlmHistoryRecords, Telemetry.TlmHistoryWraps, Telemetry.TlmHistoryTruncates, PassThrough.TlmForwarded |
@@ -84,6 +84,7 @@ gets a build failure instead of a component that cannot load.
 | REQ-EMG-042 | A run that resumes after a reset shall append to the log file it was writing, and a run that does not resume shall start a new one. The name shall be kept in persistent state. | Unit Test | RunLog.LogResumeAppends, RunLog.LogNewRunNewFile, RunLog.LogAppendsOnReopen |
 | REQ-EMG-043 | `Svc::Emg` shall keep a log failure from stopping a run. A line longer than `EmgCfg::MAX_LOG_LINE` shall be cut and end in `...`. A file shall not grow past `EmgCfg::MAX_LOG_BYTES`: at the limit one line shall say the log is full, later lines shall be dropped, and `LogFileFailed` shall report the limit once. A log that cannot be configured, created or opened, or whose write fails, shall be reported with `LogFileFailed` and the run shall go on without it. | Unit Test | RunLog.LogTruncatesLongLine, RunLog.LogStopsAtCap, RunLog.LogFullEvent, RunLog.LogNotOpenRefuses, RunLog.LogOpenFailures, RunLog.LogWriteFailureClosesLog, RunLog.LogCloseIsSafe, RunLog.LogNotConfigured, RunLog.LogDirectoryUnusable, RunLog.LogPathTooLong |
 | REQ-EMG-044 | `Svc::Emg` shall let a suite add a line to the run log, and shall write the text as it is, never as a format. | Unit Test | RunLog.LogSuiteLine |
+| REQ-EMG-045 | `Svc::Emg` shall take no lock on the FATAL path. Its event and telemetry histories, which are written on a sender's thread, shall check their stored indices under their lock but assert only after releasing it, so an assert that becomes a FATAL cannot wait on a lock its own thread holds. A corrupt index shall skip the access it would bound. | Unit Test, Inspection | HistoryDeathTest.EventCountCorruptOnAdd, HistoryDeathTest.EventCountCorruptOnCountById, HistoryDeathTest.EventCountCorruptOnFind, HistoryDeathTest.EventArgSizeCorruptOnFind, HistoryDeathTest.TlmHeadCorruptOnAdd, HistoryDeathTest.TlmCountCorruptOnAdd, HistoryDeathTest.TlmHeadCorruptOnGet, HistoryDeathTest.TlmCountCorruptOnGet, Events.FatalsConcurrentWriters |
 
 ## 3. Test runner design
 
@@ -116,6 +117,34 @@ after it. A long test therefore uses up part of the wait between the tests that 
 for EMG should cover the longest test's ticks, pings and commands. When the queue is full, a ping or tick is dropped,
 and an asynchronous command is refused: its overflow hook logs `CommandQueueFull` and answers `EXECUTION_ERROR`.
 
+### 3.2.1 Threads and locks
+
+Three input ports are `sync` and run on the sender's thread: `eventPktIn`, `tlmTapIn` and `cmdResponseIn`, and so is
+`fatalIn`. `STOP` is a `sync` command too. Everything else runs on EMG's own thread, including the runner, the async
+commands and every call a test makes. That split decides what needs protection:
+
+| Data | Written on | Read on | Protection |
+|---|---|---|---|
+| FATAL log | any thread (`fatalIn`) | EMG's thread | none to wait on: one atomic increment claims a slot (section 3.5) |
+| Persistent state | EMG's thread | EMG's thread | none needed |
+| Stop flag | the caller's thread (`STOP`) | EMG's thread | `std::atomic<bool>` |
+| Run log | EMG's thread | EMG's thread | none needed; `EmgLog` is not thread-safe |
+| Event history | the sender's thread | EMG's thread | a mutex in `EmgEventHistory` |
+| Telemetry history | the sender's thread | EMG's thread | a mutex in `EmgTlmHistory` |
+| Command response | the dispatcher's thread | EMG's thread | a mutex in `EmgCmdTracker` |
+
+The ports are not `guarded`. A guarded port would lock only the handler, and the readers are not handlers, so the
+histories would still need their own locking.
+
+An `FW_ASSERT` is a FATAL, and a FATAL can come back to EMG through `eventPktIn` on the thread that asserted. The two
+histories therefore never assert while holding their lock. They read the stored count, head or size under the lock and
+decide whether it is sound. If it is not, they skip the access it would have bounded, release the lock, and then
+assert. The tests install an assert hook that uses the history from inside the assert, which would block forever if the
+lock were still held. The command tracker holds no assert under its lock.
+
+A test thread that is not EMG's own must not call the test API: the persistent state and the run log are written
+without a lock.
+
 ### 3.3 Suite loading
 
 A suite is loaded when the position moves to a suite whose tests are not loaded, and unloaded when its last test
@@ -135,9 +164,14 @@ A run that is in progress when a reset happens is recorded in persistent state (
 last test declared the reset through `setResetExpected`. An unexpected reset adds an error in the RESET category and
 reports `UnexpectedReset`. The run then continues from the persisted position.
 
-FATAL events announced on `fatalIn` are saved in persistent state, three at most. When EMG starts over resumed state it
-reports each with `SavedFatal`, oldest first, puts each back in the event history as an event with no arguments, stamped
-with the time of the restart because the original time is not saved, and clears the saved ring so each is reported once.
+FATAL events announced on `fatalIn` are saved in their own log, three at most, in the same allocation as the persistent
+state but validated separately. The FATAL path may run on any thread, including one that is failing, so it takes no lock
+and shares no CRC with the state EMG's thread updates. A writer claims a slot with one atomic increment of `head`, which
+must be lock-free (checked at compile time), and fills the slot with its id and a check word written last. EMG's thread
+alone advances `consumed`. When EMG starts over a valid log it reports each unreported FATAL with `SavedFatal`, oldest
+first, skipping any slot that is torn or was overwritten, puts each back in the event history as an event with no
+arguments, stamped with the time of the restart because the original time is not saved, and sets `consumed` to `head`
+so each is reported once.
 The first test of the next run does not have the history cleared before it, so it can `verifyEvent` them.
 
 ### 3.6 Commands sent by a test
@@ -405,8 +439,8 @@ Not provided in this version:
 - Console output. The run log is a file (section 7).
 - What resets the system. `resetRequest` is a port that a deployment connects to the platform's reset.
 - Loading a relocatable `.o` through the POSIX loader; suites there are shared objects.
-- Verification so far. The unit tests (294, one skipped on each platform) pass on macOS (Clang) and on Linux aarch64
-  (GCC, in Docker). Linux GCC runs the log write-failure test, which writes to `/dev/full`; macOS skips it. The
+- Verification so far. The unit tests (305, one skipped on macOS) pass on macOS (Clang). They were last run on Linux aarch64
+  (GCC, in Docker) before the lock changes of section 3.2.1, with 294 tests, and have not been run on Linux since. Linux GCC runs the log write-failure test, which writes to `/dev/full`; macOS skips it. The
   control file test for an unreadable file skips when run as root, as in Docker. The integration tests (9) pass on
   macOS and on Linux aarch64, where `demoSuite.so` is loaded with `dlopen` and the demo's data products and run log
   are checked end to end. They also pass on Linux x86_64 (GCC, Docker under emulation on Apple Silicon): 9 of 9.

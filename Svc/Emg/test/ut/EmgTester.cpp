@@ -211,7 +211,13 @@ void EmgTester::writeProduct(const char* subdirectory,
 }
 
 EmgPersistentState& EmgTester::persistent() {
-    return *reinterpret_cast<EmgPersistentState*>(this->allocator.memory());  // test-only view of the state bytes
+    // test-only view of the state bytes
+    return reinterpret_cast<EmgPersistentBlock*>(this->allocator.memory())->state;
+}
+
+EmgFatalLog& EmgTester::fatals() {
+    // test-only view of the FATAL log bytes
+    return reinterpret_cast<EmgPersistentBlock*>(this->allocator.memory())->fatals;
 }
 
 // ----------------------------------------------------------------------
@@ -228,7 +234,8 @@ void EmgTester::coldStartInitializes() {
     ASSERT_TRUE(this->persistent().isIntact());
     ASSERT_EQ(1U, this->persistent().nextSuiteLine);
     ASSERT_EQ(EmgPersistentState::NO_TEST, this->persistent().nextTestNum);
-    ASSERT_EQ(0U, this->persistent().numFatals);
+    ASSERT_EQ(0U, this->fatals().head.load());
+    ASSERT_TRUE(this->fatals().isValid());
 }
 
 void EmgTester::notRecoverableInitializesEvenIfIntact() {
@@ -291,13 +298,13 @@ void EmgTester::corruptCrcInitializes() {
 void EmgTester::corruptRangeInitializes() {
     EmgPersistentState seed;
     seed.initialize();
-    seed.numFatals = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED) + 1U;  // would index past the ring
+    seed.verbosity = EmgPersistentState::MAX_VERBOSITY + 1U;  // selects a mode that does not exist
     seed.updateCrc();  // CRC valid, so only the range check can reject it
     ::memcpy(this->allocator.memory(), &seed, sizeof(seed));
     this->allocator.m_reportRecoverable = true;
     this->configureFresh();
     ASSERT_EVENTS_PersistentStateInitialized_SIZE(1);
-    ASSERT_EQ(0U, this->persistent().numFatals);
+    ASSERT_EQ(0U, this->persistent().verbosity);
 }
 
 void EmgTester::cleanupReturnsMemory() {
@@ -316,12 +323,6 @@ void EmgTester::rangeChecksEachField() {
     // Each field that bounds an array access or selects a mode is pushed just past its limit on its own, so a
     // check that was dropped from the combined condition is noticed
     EmgPersistentState bad = good;
-    bad.numFatals = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED) + 1U;
-    ASSERT_FALSE(bad.isInRange());
-    bad = good;
-    bad.fatalTail = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED);
-    ASSERT_FALSE(bad.isInRange());
-    bad = good;
     bad.verbosity = EmgPersistentState::MAX_VERBOSITY + 1U;
     ASSERT_FALSE(bad.isInRange());
     bad = good;
@@ -336,8 +337,6 @@ void EmgTester::rangeChecksEachField() {
 
     // The limits themselves are legal
     bad = good;
-    bad.numFatals = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED);
-    bad.fatalTail = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED) - 1U;
     bad.verbosity = EmgPersistentState::MAX_VERBOSITY;
     ASSERT_TRUE(bad.isInRange());
 }
@@ -569,9 +568,9 @@ void EmgTester::fatalsSaved() {
     this->configureFresh();
     this->invoke_to_fatalIn(0, 0xA1U);
     this->invoke_to_fatalIn(0, 0xA2U);
-    ASSERT_EQ(2U, this->persistent().numFatals);
-    ASSERT_EQ(0xA1U, this->persistent().fatalIds[0]);
-    ASSERT_EQ(0xA2U, this->persistent().fatalIds[1]);
+    ASSERT_EQ(2U, this->fatals().head.load());
+    ASSERT_EQ(0xA1U, this->fatals().slots[0].id);
+    ASSERT_EQ(0xA2U, this->fatals().slots[1].id);
     ASSERT_TRUE(this->persistent().isIntact());
     // Still forwarded
     ASSERT_EQ(static_cast<FwEventIdType>(0xA2U), this->m_fatalId);
@@ -583,12 +582,11 @@ void EmgTester::fatalsWrap() {
     for (U32 i = 0; i < capacity + 2U; i++) {
         this->invoke_to_fatalIn(0, 0xB0U + i);
     }
-    ASSERT_EQ(capacity, this->persistent().numFatals);
-    ASSERT_TRUE(this->persistent().isInRange());
+    ASSERT_EQ(capacity + 2U, this->fatals().head.load());
     // The oldest were overwritten; the newest `capacity` ids remain
     U32 seen = 0;
     for (U32 i = 0; i < capacity; i++) {
-        const U32 id = this->persistent().fatalIds[i];
+        const U32 id = this->fatals().slots[i].id;
         ASSERT_GE(id, 0xB0U + 2U);
         seen++;
     }
@@ -611,7 +609,76 @@ void EmgTester::fatalsReportedAfterReset() {
     for (U32 i = 0; i < capacity; i++) {
         ASSERT_EVENTS_SavedFatal(i, 0xC0U + 1U + i);
     }
-    ASSERT_EQ(0U, this->persistent().numFatals);  // reported once only
+    // Reported once only: a third start over the same memory has nothing left to report
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    ASSERT_EVENTS_SavedFatal_SIZE(0);
+}
+
+void EmgTester::fatalsTornSlotSkipped() {
+    this->allocator.m_reportRecoverable = true;
+    this->configureFresh();
+    this->invoke_to_fatalIn(0, 0xD1U);
+    this->invoke_to_fatalIn(0, 0xD2U);
+    this->invoke_to_fatalIn(0, 0xD3U);
+    // A reset in the middle of writing the second leaves its id changed and its check word stale
+    this->fatals().slots[1].id = 0xFFFFU;
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    ASSERT_EVENTS_SavedFatal_SIZE(2);
+    ASSERT_EVENTS_SavedFatal(0, 0xD1U);
+    ASSERT_EVENTS_SavedFatal(1, 0xD3U);
+}
+
+void EmgTester::fatalsDamageKeepsState() {
+    this->allocator.m_reportRecoverable = true;
+    this->configureFresh();
+    this->invoke_to_fatalIn(0, 0xE1U);
+    this->persistent().nextTestNum = 7U;
+    this->persistent().updateCrc();
+
+    // Damage to the FATAL log must not throw away the runner's position
+    this->fatals().magic = 0U;
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    ASSERT_EQ(7U, this->persistent().nextTestNum);
+    ASSERT_EVENTS_PersistentStateInitialized_SIZE(0);
+    ASSERT_EVENTS_SavedFatal_SIZE(0);
+    ASSERT_TRUE(this->fatals().isValid());
+
+    // Damage to the state must not throw away the saved FATALs
+    this->invoke_to_fatalIn(0, 0xE2U);
+    this->persistent().magic = 0U;
+    this->component.cleanup();
+    this->clearHistory();
+    this->configureFresh();
+    ASSERT_EVENTS_PersistentStateInitialized_SIZE(1);
+    ASSERT_EVENTS_SavedFatal_SIZE(1);
+    ASSERT_EVENTS_SavedFatal(0, 0xE2U);
+}
+
+void EmgTester::fatalsConcurrentWriters() {
+    this->configureFresh();
+    constexpr U32 THREADS = 4;
+    constexpr U32 PER_THREAD = static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED);
+    std::thread writers[THREADS];
+    for (U32 t = 0; t < THREADS; t++) {
+        writers[t] = std::thread([this, t]() {
+            for (U32 i = 0; i < PER_THREAD; i++) {
+                this->fatals().add(0x1000U * (t + 1U) + i);
+            }
+        });
+    }
+    for (U32 t = 0; t < THREADS; t++) {
+        writers[t].join();
+    }
+    // Every caller got its own position, none was lost, and the newest slots are all intact
+    ASSERT_EQ(THREADS * PER_THREAD, this->fatals().head.load());
+    U32 ids[Svc::EmgCfg::MAX_FATALS_SAVED] = {};
+    ASSERT_EQ(PER_THREAD, this->fatals().drain(ids));
 }
 
 void EmgTester::telemetryWritten() {
@@ -960,6 +1027,116 @@ void EmgTester::tlmHistoryRecords() {
     ASSERT_EQ(static_cast<FwChanIdType>(0x11), sample.id);
     ASSERT_EQ(0U, sample.size);
     ASSERT_FALSE(history.get(2, sample));
+}
+
+namespace {
+
+//! Asserts are FATALs, and a FATAL can reach the history's own port on the thread that asserted. This hook does what
+//! that path would: it uses the history from inside the assert. If the assert fired with the history's lock held,
+//! the probe would wait on that lock forever and the test would hang instead of reaching the marker.
+template <typename Probe>
+class ReentryHook final : public Fw::AssertHook {
+  public:
+    explicit ReentryHook(Probe& probe) : m_probe(probe) {}
+
+    void reportAssert(FILE_NAME_ARG file,
+                      FwSizeType lineNo,
+                      FwSizeType numArgs,
+                      FwAssertArgType arg1,
+                      FwAssertArgType arg2,
+                      FwAssertArgType arg3,
+                      FwAssertArgType arg4,
+                      FwAssertArgType arg5,
+                      FwAssertArgType arg6) override {
+        this->m_probe();
+        ::fprintf(stderr, "reentered after assert\n");
+        Fw::AssertHook::reportAssert(file, lineNo, numArgs, arg1, arg2, arg3, arg4, arg5, arg6);
+    }
+
+  private:
+    Probe& m_probe;
+};
+
+}  // namespace
+
+void EmgTester::eventHistoryCorruptCountOnAdd() {
+    EmgEventHistory history;
+    auto probe = [&history]() { (void)history.totalAdded(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.m_count = static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS) + 1;
+    FwSizeType cleared = 0;
+    (void)history.addSynthetic(0x10, Fw::Time(), cleared);
+}
+
+void EmgTester::eventHistoryCorruptCountOnCountById() {
+    EmgEventHistory history;
+    auto probe = [&history]() { (void)history.totalAdded(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.m_count = static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS) + 1;
+    (void)history.countById(0x10);
+}
+
+void EmgTester::eventHistoryCorruptCountOnFind() {
+    EmgEventHistory history;
+    auto probe = [&history]() { (void)history.totalAdded(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.m_count = static_cast<FwSizeType>(Svc::EmgCfg::MAX_EVENTS) + 1;
+    (void)history.find(0x10, nullptr, 0);
+}
+
+void EmgTester::eventHistoryCorruptArgSizeOnFind() {
+    EmgEventHistory history;
+    auto probe = [&history]() { (void)history.totalAdded(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    FwSizeType cleared = 0;
+    (void)history.addSynthetic(0x10, Fw::Time(), cleared);
+    // A stored size past the buffer would make the comparison read beyond it
+    history.m_entries[0].argSize = sizeof(history.m_entries[0].args) + 1;
+    const U8 expected[1] = {0};
+    (void)history.find(0x10, expected, 1);
+}
+
+void EmgTester::tlmHistoryCorruptHeadOnAdd() {
+    EmgTlmHistory history;
+    auto probe = [&history]() { (void)history.count(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.m_head = static_cast<FwSizeType>(Svc::EmgCfg::MAX_TLM_SAMPLES);
+    history.add(0x10, Fw::Time(), nullptr, 0);
+}
+
+void EmgTester::tlmHistoryCorruptCountOnAdd() {
+    EmgTlmHistory history;
+    auto probe = [&history]() { (void)history.count(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.m_count = static_cast<FwSizeType>(Svc::EmgCfg::MAX_TLM_SAMPLES) + 1;
+    history.add(0x10, Fw::Time(), nullptr, 0);
+}
+
+void EmgTester::tlmHistoryCorruptHeadOnGet() {
+    EmgTlmHistory history;
+    auto probe = [&history]() { (void)history.count(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.add(0x10, Fw::Time(), nullptr, 0);
+    history.m_head = static_cast<FwSizeType>(Svc::EmgCfg::MAX_TLM_SAMPLES);
+    EmgTlmHistory::Sample sample;
+    (void)history.get(0, sample);
+}
+
+void EmgTester::tlmHistoryCorruptCountOnGet() {
+    EmgTlmHistory history;
+    auto probe = [&history]() { (void)history.count(); };
+    ReentryHook<decltype(probe)> hook(probe);
+    hook.registerHook();
+    history.m_count = static_cast<FwSizeType>(Svc::EmgCfg::MAX_TLM_SAMPLES) + 1;
+    EmgTlmHistory::Sample sample;
+    (void)history.get(0, sample);
 }
 
 void EmgTester::tlmHistoryWraps() {

@@ -9,7 +9,6 @@
 #include <Fw/FPrimeBasicTypes.hpp>
 #include <Fw/Time/Time.hpp>
 #include <Os/File.hpp>
-#include <Os/Mutex.hpp>
 #include <config/FppConstantsAc.hpp>
 
 namespace Svc {
@@ -32,6 +31,9 @@ enum class EmgLogStatus : U8 {
 //! does not lose the lines before it. A line longer than EmgCfg::MAX_LOG_LINE is cut and ends in "...". Once the file
 //! holds EmgCfg::MAX_LOG_BYTES a single "log full" line is written and every later line is dropped. A failure never
 //! stops anything but the log.
+//!
+//! Not thread-safe: the runner and the tests that write to it all run on EMG's own thread, and no port handler that
+//! runs on a sender's thread writes to it.
 class EmgLog {
   public:
     EmgLog();
@@ -68,7 +70,6 @@ class EmgLog {
     bool m_open;
     bool m_full;               //!< the "log full" line has been written
     FwSizeType m_bytes;        //!< bytes in the file
-    mutable Os::Mutex m_lock;  //!< a line is written whole: tests and the runner both write
 };
 
 }  // namespace Svc

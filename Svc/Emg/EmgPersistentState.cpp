@@ -65,9 +65,7 @@ bool EmgPersistentState::isIntact() const {
 }
 
 bool EmgPersistentState::isInRange() const {
-    bool ok = (this->numFatals <= static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED)) &&
-              (this->fatalTail < static_cast<U32>(Svc::EmgCfg::MAX_FATALS_SAVED)) &&
-              (this->verbosity <= MAX_VERBOSITY) && (this->resetExpected <= 1U) && (this->runInProgress <= 1U) &&
+    bool ok = (this->verbosity <= MAX_VERBOSITY) && (this->resetExpected <= 1U) && (this->runInProgress <= 1U) &&
               (this->autoStart <= 1U) && (this->logEnabled <= 1U);
     return ok;
 }

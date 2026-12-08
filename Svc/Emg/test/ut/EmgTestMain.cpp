@@ -90,6 +90,15 @@ TEST(Events, FatalsWrap) {
 TEST(Events, FatalsReportedAfterReset) {
     Svc::EmgTester().fatalsReportedAfterReset();
 }
+TEST(Events, FatalsTornSlotSkipped) {
+    Svc::EmgTester().fatalsTornSlotSkipped();
+}
+TEST(Events, FatalsDamageKeepsState) {
+    Svc::EmgTester().fatalsDamageKeepsState();
+}
+TEST(Events, FatalsConcurrentWriters) {
+    Svc::EmgTester().fatalsConcurrentWriters();
+}
 TEST(Events, TelemetryWritten) {
     Svc::EmgTester().telemetryWritten();
 }
@@ -917,6 +926,33 @@ TEST(VxWorksLoaderDeathTest, VxHandleFromElsewhereIsCaught) {
     // A handle that is not one of the loader's slots must be refused loudly, never acted on: it would unload a
     // module the loader does not own
     EXPECT_DEATH(Svc::EmgTester().vxHandleFromElsewhereIsCaught(), "Assert");
+}
+
+// Each of these corrupts one stored index and expects the check to assert. The hook used inside also takes the
+// history's lock from within the assert, so a check that fired with the lock held would hang here instead of passing.
+TEST(HistoryDeathTest, EventCountCorruptOnAdd) {
+    EXPECT_DEATH(Svc::EmgTester().eventHistoryCorruptCountOnAdd(), "reentered after assert");
+}
+TEST(HistoryDeathTest, EventCountCorruptOnCountById) {
+    EXPECT_DEATH(Svc::EmgTester().eventHistoryCorruptCountOnCountById(), "reentered after assert");
+}
+TEST(HistoryDeathTest, EventCountCorruptOnFind) {
+    EXPECT_DEATH(Svc::EmgTester().eventHistoryCorruptCountOnFind(), "reentered after assert");
+}
+TEST(HistoryDeathTest, EventArgSizeCorruptOnFind) {
+    EXPECT_DEATH(Svc::EmgTester().eventHistoryCorruptArgSizeOnFind(), "reentered after assert");
+}
+TEST(HistoryDeathTest, TlmHeadCorruptOnAdd) {
+    EXPECT_DEATH(Svc::EmgTester().tlmHistoryCorruptHeadOnAdd(), "reentered after assert");
+}
+TEST(HistoryDeathTest, TlmCountCorruptOnAdd) {
+    EXPECT_DEATH(Svc::EmgTester().tlmHistoryCorruptCountOnAdd(), "reentered after assert");
+}
+TEST(HistoryDeathTest, TlmHeadCorruptOnGet) {
+    EXPECT_DEATH(Svc::EmgTester().tlmHistoryCorruptHeadOnGet(), "reentered after assert");
+}
+TEST(HistoryDeathTest, TlmCountCorruptOnGet) {
+    EXPECT_DEATH(Svc::EmgTester().tlmHistoryCorruptCountOnGet(), "reentered after assert");
 }
 
 int main(int argc, char* argv[]) {

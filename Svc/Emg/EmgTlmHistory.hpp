@@ -18,6 +18,8 @@ namespace Svc {
 //! Samples arrive on the sender's thread and are read by a test on EMG's thread. When full, the oldest sample is
 //! overwritten, since telemetry is frequent and the most recent samples are the ones a test wants.
 class EmgTlmHistory {
+    friend class EmgTester;  // a test corrupts the head and count to see the checks catch them
+
   public:
     //! One recorded sample
     struct Sample {

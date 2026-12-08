@@ -28,6 +28,8 @@ enum class EmgEventAddResult : U8 {
 //! EMG's own thread, so every access takes the lock. Storage is fixed at construction (CPP-1). When the history
 //! is full it is cleared and the new event is stored first, so the most recent events are never lost.
 class EmgEventHistory {
+    friend class EmgTester;  // a test corrupts the count to see the checks catch it
+
   public:
     //! One recorded event
     struct Entry {

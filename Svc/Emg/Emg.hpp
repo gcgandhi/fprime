@@ -13,13 +13,13 @@
 #include <Fw/Types/Assert.hpp>
 #include <Fw/Types/MemAllocator.hpp>
 #include <atomic>
-#include <Os/Mutex.hpp>
 #include <Svc/Emg/EmgCmdTracker.hpp>
 #include <Svc/Emg/EmgComponentAc.hpp>
 #include <Svc/Emg/EmgControlFile.hpp>
 #include <Svc/Emg/EmgDataProduct.hpp>
 #include <Svc/Emg/EmgEventHistory.hpp>
 #include <Svc/Emg/EmgLog.hpp>
+#include <Svc/Emg/EmgFatalLog.hpp>
 #include <Svc/Emg/EmgPersistentState.hpp>
 #include <Svc/Emg/EmgRunner.hpp>
 #include <Svc/Emg/EmgSuiteLoader.hpp>
@@ -611,8 +611,8 @@ class Emg final : public EmgComponentBase {
     // ----------------------------------------------------------------------
 
     FwEnumStoreType m_memId;        //!< Identifier the persistent state was allocated under
-    Fw::MemAllocator* m_allocator;  //!< Allocator that provided m_state, retained for deallocation
-    EmgPersistentState* m_state;    //!< Persistent state; points into the allocation
+    Fw::MemAllocator* m_allocator;  //!< Allocator that provided m_block, retained for deallocation
+    EmgPersistentBlock* m_block;    //!< Persistent state and FATAL log; points into the allocation
     FwSizeType m_stateSize;         //!< Size of the allocation as provided
     //! Current state of the test runner. EMG's thread writes it; STOP reads it on the sender's thread. The raw enum is
     //! held because the generated class is not trivially copyable, which std::atomic requires.
@@ -621,7 +621,6 @@ class Emg final : public EmgComponentBase {
     EmgCmdTracker m_cmdTracker;     //!< the command a test is waiting on
     U32 m_nextContext;              //!< context given to the next command a test sends
     EmgTlmHistory m_tlmHistory;     //!< telemetry samples seen on tlmTapIn
-    Os::Mutex m_stateLock;  //!< Guards writes to *m_state: fatalIn runs on the sender's thread, the rest on EMG's
     EmgControlFile m_controlFile;  //!< the plan
     EmgLog m_log;                  //!< the run's log file, open only while a run is under way and logging is on
     char m_logDirectory[Svc::EmgCfg::MAX_PATH_LEN];  //!< where run logs are written; empty until configured
@@ -636,8 +635,7 @@ class Emg final : public EmgComponentBase {
     bool m_resetAccounted;                              //!< whether a reset has already been accounted for this boot
     bool m_autoStartTried;   //!< whether auto-start has already made its one attempt this boot
     bool m_keepHistoryOnce;  //!< FATALs saved before a reset were put in the history; keep them for the first test
-    Os::Mutex m_stopLock;    //!< Guards m_stopRequested, which STOP sets from the caller's thread
-    bool m_stopRequested;    //!< STOP was received and the run has not ended
+    std::atomic<bool> m_stopRequested;  //!< STOP was received and the run has not ended; STOP sets it on the caller's thread
 };
 
 template <>
