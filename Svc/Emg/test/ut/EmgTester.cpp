@@ -1012,6 +1012,8 @@ void EmgTester::waitExpires() {
     EmgWait wait(SHORT_WAIT_MS);
     ASSERT_FALSE(wait.expired());
     ASSERT_GT(wait.maxPolls(), 0U);
+    // timeout + 1 would wrap to 0 and the wait would never poll
+    ASSERT_GT(EmgWait(0xFFFFFFFFU).maxPolls(), 0U);
     U32 polls = 0;
     for (; (polls < wait.maxPolls()) && !wait.expired(); polls++) {
         wait.pause();
@@ -4276,7 +4278,7 @@ void EmgTester::startRefusedWhileRunning() {
     this->dispatch();
     ASSERT_CMD_RESPONSE(0, Emg::OPCODE_START, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
     ASSERT_EVENTS_CommandIgnored_SIZE(1);
-    ASSERT_EVENTS_CommandIgnored(0, Emg_RunnerState::RUNNING);
+    ASSERT_EVENTS_CommandIgnored(0, Emg::OPCODE_START, Emg_RunnerState::RUNNING);
 }
 
 void EmgTester::startControlFileMissing() {
@@ -4290,7 +4292,7 @@ void EmgTester::startControlFileMissing() {
     this->dispatch();
     ASSERT_CMD_RESPONSE(0, Emg::OPCODE_START, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
     ASSERT_EVENTS_ControlFileFailed_SIZE(1);
-    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::NOT_FOUND, 0U);
+    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::NOT_FOUND, 0U, false);
     ASSERT_EQ(Emg_RunnerState::IDLE, this->component.m_runnerState);
 }
 
@@ -4302,7 +4304,7 @@ void EmgTester::startControlFileBadLine() {
     this->dispatch();
     // Refused up front, naming the line, before any test runs
     ASSERT_CMD_RESPONSE(0, Emg::OPCODE_START, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
-    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::BAD_LINE, 3U);
+    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::BAD_LINE, 3U, false);
     ASSERT_EQ(0U, this->persistent().testsRun);
 }
 
@@ -4313,7 +4315,7 @@ void EmgTester::startControlFileEmpty() {
     this->sendCmd_START(INSTANCE, CMD_SEQ);
     this->dispatch();
     ASSERT_CMD_RESPONSE(0, Emg::OPCODE_START, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
-    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::NO_TESTS, 0U);
+    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::NO_TESTS, 0U, false);
 }
 
 void EmgTester::startControlFileTooLong() {
@@ -4326,7 +4328,7 @@ void EmgTester::startControlFileTooLong() {
     this->clearHistory();
     this->sendCmd_START(INSTANCE, CMD_SEQ);
     this->dispatch();
-    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::TOO_LONG, 1U);
+    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::TOO_LONG, 1U, false);
 }
 
 void EmgTester::startOtherControlFileErrors() {
@@ -4516,7 +4518,7 @@ void EmgTester::runControlLineGoesBad() {
     this->configureRunnerWith("fixtureA 1\nbad 1, 2\n");
     this->tick();  // runs test 1 of line 1, then finds line 2 unreadable
     ASSERT_EVENTS_ControlFileFailed_SIZE(1);
-    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::BAD_LINE, 2U);
+    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::BAD_LINE, 2U, true);
     ASSERT_EQ(Emg_RunnerState::FINISHED, this->component.m_runnerState);
     ASSERT_EQ(1U, this->persistent().testsRun);
 }
@@ -4831,7 +4833,10 @@ void EmgTester::requestResetNotConnected() {
     bare.init(TEST_INSTANCE_QUEUE_DEPTH, TEST_INSTANCE_ID);
     RecoverableAllocator bareAllocator;
     bare.configure(TEST_MEM_ID, bareAllocator);
+    bare.set_logOut_OutputPort(0, this->get_from_logOut(0));
+    this->clearHistory();
     ASSERT_FALSE(bare.requestReset(31U));
+    ASSERT_EVENTS_ResetNotConnected_SIZE(1);
     EmgPersistentState& state = *reinterpret_cast<EmgPersistentState*>(bareAllocator.memory());  // test-only view
     // Nothing could reset the system, so nothing was declared that would excuse a later reset
     ASSERT_EQ(0U, state.resetExpected);
@@ -5054,7 +5059,7 @@ void EmgTester::runUnreadableControlFile() {
     this->configureRunnerWith("bad 1, 2\n");
     this->tick();
     ASSERT_EVENTS_ControlFileFailed_SIZE(1);
-    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::BAD_LINE, 1U);
+    ASSERT_EVENTS_ControlFileFailed(0, Emg_ControlFileError::BAD_LINE, 1U, true);
     ASSERT_EQ(Emg_RunnerState::FINISHED, this->component.m_runnerState);
     ASSERT_EQ(0U, this->persistent().testsRun);
 }
@@ -5077,15 +5082,15 @@ void EmgTester::setStartPoint() {
     ASSERT_TRUE(this->persistent().isIntact());
 }
 
-void EmgTester::setStartPointZeroIsOne() {
+void EmgTester::setStartPointZeroTestIsFirstOfLine() {
     this->configureFresh();
     this->clearHistory();
     this->sendCmd_SET_START_POINT(INSTANCE, CMD_SEQ, 0U, 0U);
     this->dispatch();
     ASSERT_CMD_RESPONSE(0, Emg::OPCODE_SET_START_POINT, CMD_SEQ, Fw::CmdResponse::OK);
-    ASSERT_EVENTS_StartPointSet(0, 1U, 1U);
+    ASSERT_EVENTS_StartPointSet(0, 1U, 0U);
     ASSERT_EQ(1U, this->persistent().nextSuiteLine);
-    ASSERT_EQ(1U, this->persistent().nextTestNum);
+    ASSERT_EQ(static_cast<U32>(EmgPersistentState::NO_TEST), this->persistent().nextTestNum);
 }
 
 void EmgTester::setVerbosity() {
@@ -5156,7 +5161,7 @@ void EmgTester::setStartPointRefusedWhileRunning() {
     this->dispatch();
     ASSERT_CMD_RESPONSE(0, Emg::OPCODE_SET_START_POINT, CMD_SEQ, Fw::CmdResponse::EXECUTION_ERROR);
     ASSERT_EVENTS_CommandIgnored_SIZE(1);
-    ASSERT_EVENTS_CommandIgnored(0, Emg_RunnerState::RUNNING);
+    ASSERT_EVENTS_CommandIgnored(0, Emg::OPCODE_SET_START_POINT, Emg_RunnerState::RUNNING);
     ASSERT_EQ(1U, this->persistent().nextSuiteLine);  // unchanged
     ASSERT_EQ(EmgPersistentState::NO_TEST, this->persistent().nextTestNum);
 }

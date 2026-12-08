@@ -135,7 +135,7 @@ class EmgTester : public EmgGTestBase {
     void telemetrySamplesClearedAfterTest();
 
     //! The component's runner state, for the model to compare against
-    Emg_RunnerState runnerState() const { return this->component.m_runnerState; }
+    Emg_RunnerState runnerState() const { return Emg_RunnerState(this->component.m_runnerState.load()); }
 
     //! Random user actions against a model of the runner, for at most maxSteps steps
     void randomScenario(U32 maxSteps);
@@ -414,7 +414,7 @@ class EmgTester : public EmgGTestBase {
     // Commands
     // ----------------------------------------------------------------------
     void setStartPoint();
-    void setStartPointZeroIsOne();
+    void setStartPointZeroTestIsFirstOfLine();
     void setVerbosity();
     void setVerbosityInvalid();
     void setAutoStart();

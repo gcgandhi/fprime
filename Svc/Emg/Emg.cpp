@@ -472,6 +472,8 @@ bool Emg::dpExpectString(const char* expected, U32 line) {
         }
         return this->dpResult(skipped, false, line);
     }
+    // reinterpret_cast: char and U8 are the same size and char may alias any object, so reading the characters as bytes is
+    // well defined
     return this->dpExpectBytes(reinterpret_cast<const U8*>(expected), expectedLength, line);
 }
 
@@ -809,7 +811,7 @@ Emg_SuiteLoadError Emg::suiteLoadReason(EmgSuiteProblem problem) {
 }
 
 void Emg::setRunnerState(Emg_RunnerState runnerState) {
-    this->m_runnerState = runnerState;
+    this->m_runnerState = runnerState.e;
     this->tlmWrite_State(runnerState);
 }
 
@@ -856,11 +858,11 @@ bool Emg::beginRun() {
     U32 badLine = 0;
     const EmgControlFileStatus status = this->m_controlFile.count(testLines, badLine);
     if (status != EmgControlFileStatus::OK) {
-        this->log_WARNING_HI_ControlFileFailed(controlFileReason(status), badLine);
+        this->log_WARNING_HI_ControlFileFailed(controlFileReason(status), badLine, false);
         return false;
     }
     if (testLines == 0U) {
-        this->log_WARNING_HI_ControlFileFailed(Emg_ControlFileError::NO_TESTS, 0U);
+        this->log_WARNING_HI_ControlFileFailed(Emg_ControlFileError::NO_TESTS, 0U, false);
         return false;
     }
 
@@ -964,7 +966,7 @@ void Emg::endRun(bool stopped) {
 void Emg::failRun(const EmgNext& next) {
     char reason[48];
     if (next.kind == EmgNextKind::CONTROL_ERROR) {
-        this->log_WARNING_HI_ControlFileFailed(controlFileReason(next.controlStatus), next.fileLine);
+        this->log_WARNING_HI_ControlFileFailed(controlFileReason(next.controlStatus), next.fileLine, true);
         enumName(controlFileReason(next.controlStatus), reason, sizeof(reason));
         this->logf(0, "control file failed: %s at line %u", reason, static_cast<unsigned>(next.fileLine));
     } else if (next.kind == EmgNextKind::LOAD_ERROR) {
@@ -1239,7 +1241,7 @@ void Emg::SET_LOG_ENABLED_cmdOverflowHook(FwOpcodeType opCode, U32 cmdSeq) {
 
 void Emg::START_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     if (!this->isRunnerQuiescent()) {
-        this->log_WARNING_LO_CommandIgnored(this->m_runnerState);
+        this->log_WARNING_LO_CommandIgnored(static_cast<U32>(opCode), this->m_runnerState.load());
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
         return;
     }
@@ -1256,7 +1258,7 @@ void Emg::stop() {
         Os::ScopeLock lock(this->m_stopLock);
         this->m_stopRequested = true;
     }
-    this->log_ACTIVITY_HI_StopRequested(this->m_runnerState);
+    this->log_ACTIVITY_HI_StopRequested(this->m_runnerState.load());
 }
 
 void Emg::STOP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
@@ -1266,14 +1268,14 @@ void Emg::STOP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 
 void Emg::SET_START_POINT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 suiteLine, U32 testNum) {
     if (!this->isRunnerQuiescent()) {
-        this->log_WARNING_LO_CommandIgnored(this->m_runnerState);
+        this->log_WARNING_LO_CommandIgnored(static_cast<U32>(opCode), this->m_runnerState.load());
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
         return;
     }
     Os::ScopeLock lock(this->m_stateLock);
     EmgPersistentState& persistent = this->state();
     persistent.nextSuiteLine = (suiteLine == 0U) ? 1U : suiteLine;
-    persistent.nextTestNum = (testNum == 0U) ? 1U : testNum;
+    persistent.nextTestNum = testNum;
     persistent.updateCrc();
     this->log_ACTIVITY_HI_StartPointSet(persistent.nextSuiteLine, persistent.nextTestNum);
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);

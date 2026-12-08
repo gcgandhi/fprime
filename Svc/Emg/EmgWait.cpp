@@ -24,7 +24,7 @@ EmgWait::EmgWait(U32 timeoutMs) : m_timeoutMs(timeoutMs), m_pauses(0), m_timer()
 U32 EmgWait::maxPolls() const {
     // At least one poll per millisecond of the wait is never needed, so this bound is only reached when the
     // pauses or the clock misbehave
-    return this->m_timeoutMs + 1U;
+    return (this->m_timeoutMs == 0xFFFFFFFFU) ? this->m_timeoutMs : (this->m_timeoutMs + 1U);
 }
 
 bool EmgWait::isOver(bool clockWorks, U32 elapsedMs, U32 pauses, U32 timeoutMs) {

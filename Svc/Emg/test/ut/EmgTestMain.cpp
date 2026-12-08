@@ -674,8 +674,8 @@ TEST(Run, RunUnreadableControlFile) {
 TEST(Commands, SetStartPoint) {
     Svc::EmgTester().setStartPoint();
 }
-TEST(Commands, SetStartPointZeroIsOne) {
-    Svc::EmgTester().setStartPointZeroIsOne();
+TEST(Commands, SetStartPointZeroTestIsFirstOfLine) {
+    Svc::EmgTester().setStartPointZeroTestIsFirstOfLine();
 }
 TEST(Commands, SetVerbosity) {
     Svc::EmgTester().setVerbosity();

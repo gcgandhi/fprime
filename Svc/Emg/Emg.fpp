@@ -139,11 +139,12 @@ module Svc {
         @ a test is running
         sync command STOP opcode 0x01
 
-        @ Set the suite line and test number the next run starts at. Zero is
-        @ treated as 1
+        @ Set the suite line and test number the next run starts at. A suite line
+        @ of zero is treated as 1. A test number of zero means the first test the
+        @ line names
         async command SET_START_POINT(
             suiteLine: U32  @< 1-based non-comment line in the control file
-            testNum: U32    @< test number within that suite
+            testNum: U32    @< test number within that suite, 0 for the first test the line names
         ) opcode 0x02 hook
 
         @ Set how much detail the run log holds: 0 run and test results, 1 adds failed checks and test starts, 2 adds passed checks
@@ -225,7 +226,8 @@ module Svc {
         event ControlFileFailed(
             reason: ControlFileError  @< why
             line: U32                 @< line number, 0 if not applicable
-        ) severity warning high id 0x06 format "EMG control file error {} at line {}"
+            duringRun: bool           @< true if found while a run was under way, false if START refused to begin one
+        ) severity warning high id 0x06 format "EMG control file error {} at line {}, during run: {}"
 
         @ A suite named in the control file could not be loaded
         event SuiteLoadFailed(
@@ -302,8 +304,9 @@ module Svc {
 
         @ A command was rejected because of the current run state
         event CommandIgnored(
+            opCode: U32               @< opcode of the command that was refused
             runnerState: RunnerState  @< state that made it invalid
-        ) severity warning low id 0x0E format "EMG command ignored in state {}"
+        ) severity warning low id 0x0E format "EMG command 0x{x} ignored in state {}"
 
         @ An asynchronous command was refused because EMG's message queue was full. It was answered EXECUTION_ERROR
         event CommandQueueFull(

@@ -12,6 +12,7 @@
 #include <Fw/Log/LogBuffer.hpp>
 #include <Fw/Types/Assert.hpp>
 #include <Fw/Types/MemAllocator.hpp>
+#include <atomic>
 #include <Os/Mutex.hpp>
 #include <Svc/Emg/EmgCmdTracker.hpp>
 #include <Svc/Emg/EmgComponentAc.hpp>
@@ -265,6 +266,9 @@ class Emg final : public EmgComponentBase {
     }
 
     //! Check that no event with the given id is seen within timeoutMs
+    //!
+    //! The history is searched first, so an event that arrived before the call counts as seen. Call clearEvents()
+    //! before the action under test to check only what it causes.
     //! \return true if none was seen
     bool verifyEventAbsent(FwEventIdType id, U32 timeoutMs, U32 line);
 
@@ -610,7 +614,9 @@ class Emg final : public EmgComponentBase {
     Fw::MemAllocator* m_allocator;  //!< Allocator that provided m_state, retained for deallocation
     EmgPersistentState* m_state;    //!< Persistent state; points into the allocation
     FwSizeType m_stateSize;         //!< Size of the allocation as provided
-    Emg_RunnerState m_runnerState;  //!< Current state of the test runner
+    //! Current state of the test runner. EMG's thread writes it; STOP reads it on the sender's thread. The raw enum is
+    //! held because the generated class is not trivially copyable, which std::atomic requires.
+    std::atomic<Emg_RunnerState::T> m_runnerState;
     EmgEventHistory m_history;      //!< events seen on eventPktIn
     EmgCmdTracker m_cmdTracker;     //!< the command a test is waiting on
     U32 m_nextContext;              //!< context given to the next command a test sends

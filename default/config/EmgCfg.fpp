@@ -49,7 +49,7 @@ module Svc {
     @ Number of FATAL event ids saved in recoverable memory
     constant MAX_FATALS_SAVED = 3;
 
-    @ Maximum number of non-comment lines read from the test control file
+    @ Maximum number of lines read from the test control file, counting blank and comment lines
     constant MAX_CONTROL_LINES = 1000;
 
     @ Seconds to wait between tests, counted in schedIn ticks of 1 Hz
