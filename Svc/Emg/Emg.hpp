@@ -54,8 +54,9 @@
     ((emg).verifyDpAbsent((id), (notBefore), (timeoutMs), static_cast<U32>(__LINE__)))
 #define EMG_DP_EXPECT(emg, type, value) ((emg).template dpExpect<type>((value), static_cast<U32>(__LINE__)))
 #define EMG_DP_END(emg) ((emg).dpEnd(static_cast<U32>(__LINE__)))
-#define EMG_SEND_CMD(emg, opcode, expected, timeoutMs, ...) \
-    ((emg).sendCmd((opcode), (expected), (timeoutMs), static_cast<U32>(__LINE__), __VA_ARGS__))
+// The line comes first, in sendCmdAt, so the command's arguments can be left out without a trailing comma. A comma
+// before an empty __VA_ARGS__ is not valid C++14, and ##__VA_ARGS__ is a GNU extension that -pedantic rejects.
+#define EMG_SEND_CMD(emg, ...) ((emg).sendCmdAt(static_cast<U32>(__LINE__), __VA_ARGS__))
 
 namespace Svc {
 
@@ -302,6 +303,12 @@ class Emg final : public EmgComponentBase {
         Fw::CmdArgBuffer buffer;
         const bool packed = this->packArgs(buffer, args...);
         return this->sendCmdPacked(opcode, expected, timeoutMs, line, buffer, packed);
+    }
+
+    //! sendCmd with the line first, which is the form EMG_SEND_CMD expands to
+    template <typename... Args>
+    bool sendCmdAt(U32 line, FwOpcodeType opcode, Fw::CmdResponse expected, U32 timeoutMs, const Args&... args) {
+        return this->sendCmd(opcode, expected, timeoutMs, line, args...);
     }
 
     // ----------------------------------------------------------------------

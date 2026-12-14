@@ -388,7 +388,8 @@ What a test can call:
 `EMG_EXPECT_TRUE(emg, cond)`, `EMG_EXPECT_FALSE`, `EMG_VERIFY_EVENT`, `EMG_VERIFY_EVENT_ARGS`, `EMG_VERIFY_EVENT_ABSENT`,
 `EMG_VERIFY_TLM(emg, type, ...)`, `EMG_VERIFY_DP_EXISTS`, `EMG_VERIFY_DP_ABSENT`, `EMG_DP_EXPECT(emg, type, value)`,
 `EMG_DP_END` and `EMG_SEND_CMD` each expand to the call above with `__LINE__` filled in. They are
-macros only for the line number.
+macros only for the line number. `EMG_SEND_CMD(emg, opcode, expected, timeoutMs, args...)` expands to `sendCmdAt`, which
+takes the line first, so a command with no arguments needs no trailing comma.
 
 Each verifying call counts as one check and reports a failure with `CheckFailed`. A test passes if and only if none of
 its checks failed. The event history and the telemetry tap's samples are both cleared before and after each test, so a

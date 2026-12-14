@@ -786,6 +786,8 @@ void EmgTester::macrosCaptureLine() {
     this->m_cmd.answerNow = true;
     this->m_cmd.answer = Fw::CmdResponse::OK;
     ASSERT_TRUE(EMG_SEND_CMD(this->component, TEST_OPCODE, Fw::CmdResponse::OK, ANSWER_WAIT_MS, static_cast<U32>(1)));
+    // A command with no arguments
+    ASSERT_TRUE(EMG_SEND_CMD(this->component, TEST_OPCODE, Fw::CmdResponse::OK, ANSWER_WAIT_MS));
     U8 bytes[8];
     const FwSizeType size = serialize<U32>(5U, bytes);
     this->setChannel(0x40, bytes, size);
